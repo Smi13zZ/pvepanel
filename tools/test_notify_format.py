@@ -1,0 +1,230 @@
+# -*- coding: utf-8 -*-
+"""PVEpanel 通知改造的单元测试。
+
+重点验证以前的三个问题都修好了：
+  1. 正文英文段不再是中文复制
+  2. update_available / guest_stopped 真的会发
+  3. 消息按界面语言只发一种
+"""
+import os
+import sys
+
+REPO = r'D:\Workspace\DSH\pve-panel\src\fn-pvepanel'
+sys.path.insert(0, os.path.join(REPO, 'app', 'server'))
+import notify
+import notifier
+
+FAILS = []
+
+
+def check(name, cond, detail=''):
+    if cond:
+        print('  ok   ' + name)
+    else:
+        print('  FAIL ' + name + '  ' + str(detail)[:240])
+        FAILS.append(name)
+
+
+print('1) 渠道表 11 种')
+keys = list(notify.CHANNEL_TYPES.keys())
+check('共 11 种', len(keys) == 11, keys)
+for need in ('wecom_app', 'feishu'):
+    check('含 %s' % need, need in keys)
+
+print('2) 英文正文是真英文（不再复制中文）')
+cases = [
+    ('node_offline', {'node': 'pve9'}, 'pve9 is offline'),
+    ('storage_high', {'node': 'pve9', 'storage': 'local', 'pct': 87}, 'pve9/local is 87% full'),
+    ('load_high', {'node': 'pve9', 'load': '12.4', 'cores': 8}, 'pve9 1-minute load 12.4 (8 cores)'),
+    ('mem_high', {'node': 'pve9', 'pct': 94}, 'pve9 is 94% used'),
+    ('disk_temp', {'dev': '/dev/sda', 'temp': 62}, '/dev/sda at 62°C'),
+    ('disk_health', {'dev': '/dev/sdb', 'health': 'FAILED'}, '/dev/sdb reports FAILED'),
+    ('backup_missing', {'count': 3, 'names': 'a, b, c'}, '3 guest(s) not covered'),
+    ('backup_failed', {'vmid': 'qemu/100', 'node': 'pve9'}, 'qemu/100 on node pve9'),
+]
+for key, params, expect in cases:
+    out = notifier.detail_en(key, params)
+    check('%-16s → %s' % (key, out[:44]), expect in out, out)
+    check('%-16s 无中文字符' % key,
+          not any('\u4e00' <= c <= '\u9fff' for c in out), out)
+
+print('3) 订阅到期分「即将到期」与「已过期」两句英文')
+soon = notifier.detail_en('sub_due_soon', {'node': 'pve9', 'days': 12})
+gone = notifier.detail_en('sub_due_expired', {'node': 'pve9', 'days': -3})
+check('即将到期', 'expires in 12 days' in soon, soon)
+check('已过期', 'has expired' in gone, gone)
+check('两句不同', soon != gone)
+
+print('4) detail_en 参数缺失时回落到 fallback，不抛异常')
+check('未知 key 用 fallback', notifier.detail_en('nope', {}, '中文原文') == '中文原文')
+check('params 为 None 不崩', isinstance(notifier.detail_en('node_offline', None), str))
+check('params 类型错不崩', isinstance(notifier.detail_en('node_offline', 'x'), str))
+
+print('5) render 语言跟随')
+t_zh, b_zh = notifier.render('[P] 节点离线', '[P] Node offline',
+                             ['pve9 · 10:00', 'pve9 不在线'],
+                             ['pve9 · 10:00', 'pve9 is offline'], 'zh')
+check('中文标题', t_zh == '[P] 节点离线', t_zh)
+check('中文正文', b_zh == 'pve9 · 10:00\npve9 不在线', repr(b_zh))
+check('中文版无英文', 'offline' not in b_zh)
+t_en, b_en = notifier.render('[P] 节点离线', '[P] Node offline',
+                             ['x'], ['pve9 is offline'], 'en')
+check('英文标题', t_en == '[P] Node offline')
+check('英文版无中文', '节点' not in b_en)
+check('normalize_lang', notifier.normalize_lang('EN-us') == 'en'
+      and notifier.normalize_lang('') == 'zh')
+
+print('6) 测试通知按语言只发一种（以前是中英拼一条）')
+t1, b1 = notify.format_test('钉钉', 'zh')
+check('中文标题', '通知测试' in t1 and 'Notification test' not in t1, t1)
+check('中文正文无英文段', 'If you can read this' not in b1, b1)
+t2, b2 = notify.format_test('dingtalk', 'en')
+check('英文标题', 'Notification test' in t2 and '通知测试' not in t2, t2)
+check('英文正文无中文段', '收到这条消息' not in b2, b2)
+check('没有空行分隔的两段', '\n\n' not in b1 and '\n\n' not in b2)
+
+print('7) push_update / push_guest_stopped 真的存在且能发')
+
+
+class FakeNotify:
+    def __init__(self):
+        self.sent = []
+        self.ok = True
+
+    def send(self, ch, title, body):
+        self.sent.append((title, body))
+        return self.ok, ""
+
+
+class FakeStore:
+    def __init__(self, settings=None):
+        self._s = settings or {}
+
+    def settings(self):
+        return dict(self._s)
+
+    def servers(self):
+        return []
+
+
+def make_notifier(settings):
+    return notifier.Notifier(FakeStore(settings), FakeNotify(), lambda *a, **k: None,
+                             var_dir='')
+
+
+base = {
+    "notify_enabled": True,
+    "lang": "zh",
+    "notify_channels": [{"id": "c1", "type": "bark", "name": "bark", "enabled": True,
+                         "config": {"server": "https://x", "key": "k"}}],
+    "notify_events": {"update_available": True, "guest_stopped": True,
+                      "node_offline": True, "auth_failed": True},
+}
+
+n1 = make_notifier(base)
+sent = n1.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
+check('push_update 返回 True', sent is True, sent)
+check('发出 1 条', len(n1.notify.sent) == 1, n1.notify.sent)
+check('标题含版本号', '26.12.1' in n1.notify.sent[0][0], n1.notify.sent[0][0])
+check('正文是中文', '当前版本' in n1.notify.sent[0][1], n1.notify.sent[0][1])
+check('正文无英文', 'Installed' not in n1.notify.sent[0][1])
+
+n1b = make_notifier(base)
+n1b.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
+check('同版本不重复推', len(n1b.notify.sent) == 1, len(n1b.notify.sent))
+
+en_setting = dict(base)
+en_setting["lang"] = "en"
+n2 = make_notifier(en_setting)
+n2.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
+check('英文界面发英文', 'Latest 26.12.1' in n2.notify.sent[0][1]
+      or 'Installed 26.11.29' in n2.notify.sent[0][1], n2.notify.sent[0][1])
+check('英文版无中文', '当前版本' not in n2.notify.sent[0][1])
+
+n3 = make_notifier(base)
+ok = n3.push_guest_stopped('pve9', '100', 'vm-web', 'pve9')
+check('push_guest_stopped 返回 True', ok is True, ok)
+check('发出 1 条', len(n3.notify.sent) == 1)
+check('标题含停机', '停机' in n3.notify.sent[0][0], n3.notify.sent[0][0])
+check('正文含 VMID', '100' in n3.notify.sent[0][1], n3.notify.sent[0][1])
+
+print('8) guest_stopped 靠前后快照判断：首次只建基线')
+n4 = make_notifier(base)
+snap_run = {"guests": [{"vmid": 100, "node": "pve9", "name": "web", "status": "running"}]}
+n4.observe(snap_run, "pve9")
+check('首次见到不推', len(n4.notify.sent) == 0, n4.notify.sent)
+snap_stop = {"guests": [{"vmid": 100, "node": "pve9", "name": "web", "status": "stopped"}]}
+n4.observe(snap_stop, "pve9")
+check('running→stopped 推 1 条', len(n4.notify.sent) == 1, n4.notify.sent)
+n4.observe(snap_stop, "pve9")
+check('一直停着不重复推', len(n4.notify.sent) == 1, len(n4.notify.sent))
+snap_again = {"guests": [{"vmid": 100, "node": "pve9", "name": "web", "status": "running"}]}
+n4.observe(snap_again, "pve9")
+check('重新开机不推', len(n4.notify.sent) == 1, len(n4.notify.sent))
+n4.observe(snap_stop, "pve9")
+check('再次停机又推', len(n4.notify.sent) == 2, len(n4.notify.sent))
+
+print('9) 关掉事件时推送不发')
+off = dict(base)
+off["notify_events"] = {"update_available": False, "guest_stopped": False}
+n5 = make_notifier(off)
+check('update 关掉不发', n5.push_update({"has_update": True, "latest": "9.9.9"}) is False)
+check('guest 关掉不发',
+      n5.push_guest_stopped('pve9', '1', 'x', 'pve9') is False)
+check('一条都没发', len(n5.notify.sent) == 0, n5.notify.sent)
+
+print('10) 冷却按事件名查：复合键不会落回 3600 秒')
+n6 = make_notifier(base)
+check('guest_stopped 冷却 < 3600', notifier.COOLDOWN.get("guest_stopped", 3600) <= 600,
+      notifier.COOLDOWN.get("guest_stopped"))
+# 复合键第一次放行、紧接第二次拦住
+check('复合键首次放行', n6._allowed("guest_stopped:pve9:100") is True)
+check('复合键立刻再问被拦', n6._allowed("guest_stopped:pve9:100") is False)
+# 撤防后立刻又能放行
+n6._unarm("guest_stopped:pve9:100")
+check('撤防后重新放行', n6._allowed("guest_stopped:pve9:100") is True)
+
+print('11) 普通告警的冷却仍是原来的值')
+check('node_offline 600', notifier.COOLDOWN.get("node_offline") == 600)
+check('storage_full 6h', notifier.COOLDOWN.get("storage_full") == 6 * 3600)
+n7 = make_notifier(base)
+check('node_offline 首次放行', n7._allowed("node_offline:pve9:xx") is True)
+check('node_offline 立刻再问被拦', n7._allowed("node_offline:pve9:xx") is False)
+
+print('12) HEADLINE 覆盖所有会推的事件')
+for key in ("node_offline", "storage_full", "disk_temp", "disk_health", "backup_failed",
+            "backup_missing", "load_high", "mem_high", "sub_due", "auth_failed",
+            "update_available", "guest_stopped"):
+    head = notifier.HEADLINE.get(key)
+    check('%-18s 有中英标题' % key,
+          bool(head) and head[0] and head[1] and head[0] != head[1], head)
+
+print('13) 渠道过滤：webhook 的 url 在 config 里，不能因此被跳过')
+n8 = make_notifier(base)
+kept = n8._channels()
+check('config.url 的 webhook 渠道被保留', len(kept) == 1, kept)
+# 顶层 url（老结构）也要认
+old_style = dict(base)
+old_style["notify_channels"] = [{"id": "c2", "type": "webhook", "name": "old",
+                                 "enabled": True, "url": "http://127.0.0.1:1/x"}]
+n9 = make_notifier(old_style)
+check('顶层 url 也被保留', len(n9._channels()) == 1, n9._channels())
+# 两种都没有才跳过
+empty = dict(base)
+empty["notify_channels"] = [{"id": "c3", "type": "webhook", "name": "bad",
+                             "enabled": True, "config": {}}]
+n10 = make_notifier(empty)
+check('完全没有 url 才跳过', len(n10._channels()) == 0, n10._channels())
+# 关掉的渠道一律跳过
+off_ch = dict(base)
+off_ch["notify_channels"] = [{"id": "c4", "type": "webhook", "name": "off",
+                              "enabled": False,
+                              "config": {"url": "http://127.0.0.1:1/x"}}]
+n11 = make_notifier(off_ch)
+check('关掉的渠道被跳过', len(n11._channels()) == 0, n11._channels())
+
+print('')
+if FAILS:
+    print('FAILED: ' + ', '.join(FAILS))
+    sys.exit(1)
+print('ALL PASS')

@@ -119,6 +119,9 @@ COOLDOWN = {
     "mem_high": 1800,
     "sub_due": 24 * 3600,
     "auth_failed": 3600,
+    # 停机/恢复是一对会来回切换的状态，冷却不能太长，否则「又停了」收不到。
+    "guest_stopped": 300,
+    "update_available": 24 * 3600,
 }
 
 # How the collector's alert titles map onto the event keys the settings page
@@ -153,6 +156,10 @@ HEADLINE = {
     "mem_high": ("内存紧张", "Memory pressure"),
     "sub_due": ("订阅到期", "Subscription due"),
     "auth_failed": ("Token 失效", "Token invalid"),
+    # 这两个事件以前只有开关没有发送方，标题也就一直没进这张表；
+    # 现在补上，否则 push_update / push_guest_stopped 取不到标题。
+    "update_available": ("有新版本", "Update available"),
+    "guest_stopped": ("虚拟机停机", "Guest stopped"),
 }
 
 
@@ -172,6 +179,67 @@ def bilingual_body(zh_lines, en_lines):
     return "\n".join(zh) + ("\n\n" + "\n".join(en) if en else "")
 
 
+# --------------------------------------------------------------------------
+# 按语言渲染正文
+# --------------------------------------------------------------------------
+#: collector 每条告警都带 (key, params) 这两份结构化数据，所以英文可以在这里
+#: 重新拼出来。以前的做法是把中文 detail 原样放进英文段 —— 英文用户收到的
+#: 「英文」其实还是中文，那是最容易糊弄过去的一种半成品。
+DETAIL_EN = {
+    "node_offline": lambda p: "%s is offline" % p.get("node", ""),
+    "storage_high": lambda p: "%s/%s is %.0f%% full" % (
+        p.get("node", ""), p.get("storage", ""), float(p.get("pct") or 0)),
+    "load_high": lambda p: "%s 1-minute load %s (%d cores)" % (
+        p.get("node", ""), p.get("load", ""), int(p.get("cores") or 0)),
+    "mem_high": lambda p: "%s is %.0f%% used" % (
+        p.get("node", ""), float(p.get("pct") or 0)),
+    "backup_missing": lambda p: "%d guest(s) not covered by any backup job: %s"
+        % (int(p.get("count") or 0), p.get("names", "")),
+    "backup_failed": lambda p: "%s on node %s" % (p.get("vmid", ""), p.get("node", "")),
+    "disk_temp": lambda p: "%s at %d°C" % (p.get("dev", ""), int(p.get("temp") or 0)),
+    "disk_health": lambda p: "%s reports %s" % (p.get("dev", ""), p.get("health", "")),
+    "sub_due_expired": lambda p: "%s subscription has expired" % p.get("node", ""),
+    "sub_due_soon": lambda p: "%s subscription expires in %d days" % (
+        p.get("node", ""), int(p.get("days") or 0)),
+    "auth_failed": lambda p: "%s: the token is invalid or expired; polling has stopped."
+        % p.get("node", ""),
+    "update_available": lambda p: "Installed %s, latest %s." % (
+        p.get("current", ""), p.get("latest", "")),
+    "guest_stopped": lambda p: "Guest %s (VMID %s) on node %s is stopped." % (
+        p.get("name", ""), p.get("vmid", ""), p.get("node", "")),
+}
+
+
+def detail_en(key, params, fallback=""):
+    """按事件 key 与参数拼一句英文；没有对应模板时用 fallback（可能仍是中文）。"""
+    fn = DETAIL_EN.get(str(key or ""))
+    if fn is None:
+        return str(fallback or "")
+    try:
+        return fn(params if isinstance(params, dict) else {})
+    except (TypeError, ValueError):
+        return str(fallback or "")
+
+
+def normalize_lang(lang):
+    """把任意写法收敛成 'zh' 或 'en'；空值按中文。"""
+    text = str(lang or "").strip().lower()
+    return "en" if text.startswith("en") else "zh"
+
+
+def render(zh_title, en_title, zh_lines, en_lines, lang="zh"):
+    """按语言挑一套标题与正文，返回 (title, body)。"""
+    if normalize_lang(lang) == "en":
+        title, lines_ = en_title, en_lines
+    else:
+        title, lines_ = zh_title, zh_lines
+    body = "\n".join(str(line) for line in (lines_ or []) if line is not None)
+    return str(title or ""), body.strip()
+
+
+#: 所有推送标题的统一前缀，与 observe() 里用的同一个。
+PREFIX = "[PVEpanel]"
+
 class Notifier:
     def __init__(self, store, notify_mod, log, var_dir=None):
         self.store = store
@@ -184,6 +252,9 @@ class Notifier:
         self._armed = {}
         self._lock = threading.Lock()
         self._seen_servers = {}
+        # 虚拟机上一轮的运行状态：{server_label: {vmid: {node, name, status}}}
+        self._guest_states = {}
+        self._guest_lock = threading.Lock()
 
     def _enabled(self, event):
         cfg = self.store.settings()
@@ -198,16 +269,37 @@ class Notifier:
         for ch in cfg.get("notify_channels") or []:
             if ch.get("enabled") is False:
                 continue
-            if ch.get("type") == "webhook" and not ch.get("url"):
+            # 渠道字段分两处存：早期版本把 url 放在顶层，现在的结构是
+            # {type, name, config:{url, headers}}。只看顶层的话，
+            # 每一个自定义 Webhook 渠道都会被静默跳过 —— 通知等于全哑了，
+            # 而界面上渠道显示得好好的，完全看不出问题。
+            ctype = str(ch.get("type") or "")
+            cfg_inner = ch.get("config") if isinstance(ch.get("config"), dict) else {}
+            url = str(ch.get("url") or cfg_inner.get("url") or "").strip()
+            if ctype == "webhook" and not url:
                 continue
             out.append(ch)
         return out
 
+    def _unarm(self, key):
+        """撤掉某个事件 key 的冷却。
+
+        停机通知必须这样做：一台机器停机后用户开机、过一会又停了，
+        如果冷却记录还留着，第二次停机就永远收不到通知 —— 而「又停了」
+        恰恰是最该知道的事。恢复运行时撤防，等于重新布防。
+        """
+        with self._lock:
+            self._last.pop(key, None)
+
     def _allowed(self, key):
         now = time.time()
+        # 冷却秒数按「事件名」查，而 key 可能是 "event:label:vmid" 这种复合键
+        # （停机通知就是这样）。直接拿复合键查表永远查不到，会一律落到 3600 秒。
+        event = str(key or "").split(":", 1)[0]
+        cooldown = COOLDOWN.get(event, 3600)
         with self._lock:
             last = self._last.get(key, 0)
-            if now - last < COOLDOWN.get(key, 3600):
+            if now - last < cooldown:
                 return False
             self._last[key] = now
             return True
@@ -255,19 +347,19 @@ class Notifier:
         """
         if not self.store.settings().get("notify_enabled"):
             return
-        prefix = "[PVEpanel]"
         label = server_name or (snap.get("server") or {}).get("name") or ""
         stamp = time.strftime("%Y-%m-%d %H:%M")
+        lang = self._ui_lang()
+        when = "%s · %s" % (label, stamp) if label else stamp
 
         if snap.get("meta", {}).get("auth_failed") and self._enabled("auth_failed"):
             if self._allowed("auth_failed:%s" % label):
-                title = "%s %s" % (prefix,
-                                   bilingual(*HEADLINE["auth_failed"]))
-                body = bilingual_body(
-                    ["%s Token 无效或已过期，面板已停止轮询。" % label,
-                     "时间：%s" % stamp],
-                    ["%s: the token is invalid or expired; polling has stopped." % label,
-                     "Time: %s" % stamp])
+                head = HEADLINE["auth_failed"]
+                title, body = render(
+                    "%s %s" % (PREFIX, head[0]), "%s %s" % (PREFIX, head[1]),
+                    [when, "%s Token 无效或已过期，面板已停止轮询。" % label],
+                    [when, detail_en("auth_failed", {"node": label})],
+                    lang)
                 self.push("auth_failed", title, body)
 
         for alert in snap.get("alerts") or []:
@@ -278,13 +370,118 @@ class Notifier:
             if not self._allowed(dedupe):
                 continue
             head = HEADLINE.get(key)
-            title = "%s %s" % (prefix,
-                               bilingual(*head) if head else (alert.get("title") or key))
-            # The alert detail comes from the collector in Chinese; it is the
-            # same sentence in both halves so a reader of either language still
-            # gets the numbers, and nobody sees a body with no content at all.
-            detail = alert.get("detail") or ""
-            body = bilingual_body(
-                ["%s%s" % (label + " · " if label else "", stamp), detail],
-                ["%s%s" % (label + " · " if label else "", stamp), detail])
+            zh_head = head[0] if head else (alert.get("title") or key)
+            en_head = head[1] if head else (alert.get("title") or key)
+            # 英文正文按 (key, params) 重新拼，不再把中文 detail 抄进英文段。
+            # 订阅到期分「即将到期」与「已过期」，collector 用同一个 key 两种文案，
+            # 靠 params 里的 days 区分。
+            detail_key = key
+            params = alert.get("params") if isinstance(alert.get("params"), dict) else {}
+            if key == "sub_due":
+                days = int(params.get("days") or 0)
+                detail_key = "sub_due_expired" if days <= 0 else "sub_due_soon"
+            zh_detail = alert.get("detail") or ""
+            en_detail = detail_en(detail_key, params, zh_detail)
+            title, body = render(
+                "%s %s" % (PREFIX, zh_head), "%s %s" % (PREFIX, en_head),
+                [when, zh_detail], [when, en_detail], lang)
             self.push(key, title, body)
+
+        # 虚拟机停机：collector 只把「停机」当成状态字段，不产生告警行，
+        # 所以这里自己比对前后两轮快照。
+        self._watch_guest_states(snap, label)
+
+    def _watch_guest_states(self, snap, label):
+        """跟踪每台虚拟机的运行状态，从 running 变成 stopped 时推一条。
+
+        collector 只把「停机」当成状态字段，不产生告警行，所以这里自己比对
+        前后两轮快照。第一次见到某台虚拟机时只记录不推，否则刚打开面板就会
+        把已经在停的机器全推一遍。
+        """
+        guests = snap.get("guests")
+        if not isinstance(guests, list):
+            return
+        key = "guests:%s" % label
+        current = {}
+        for g in guests:
+            vmid = g.get("vmid")
+            if vmid is None:
+                continue
+            current[str(vmid)] = {
+                "node": g.get("node") or "",
+                "name": g.get("name") or "",
+                "status": str(g.get("status") or "").lower(),
+            }
+        with self._guest_lock:
+            previous = self._guest_states.get(key)
+            self._guest_states[key] = current
+        if previous is None:
+            return                       # 首次见到：只建立基线，不推
+        if not self._enabled("guest_stopped"):
+            return
+        for vmid, info in current.items():
+            old = previous.get(vmid)
+            if not old:
+                continue                 # 新加入集群的虚拟机，不做判断
+            status = info.get("status")
+            dedupe = "guest_stopped:%s:%s" % (label, vmid)
+            if old.get("status") == "running" and status == "stopped":
+                self.push_guest_stopped(info.get("node"), vmid, info.get("name"), label)
+            elif old.get("status") == "stopped" and status == "running":
+                # 拉起来了：撤掉这台机器的冷却，下次再停还能推
+                self._unarm(dedupe)
+
+    def _ui_lang(self):
+        """面板界面语言：推送给所有渠道共用一套。"""
+        try:
+            return normalize_lang((self.store.settings() or {}).get("lang"))
+        except Exception:                      # noqa: BLE001 - 读不到就按默认中文
+            return "zh"
+
+    def push_update(self, info):
+        """发现新版本时推一条；同一个版本只推一次。
+
+        这个事件以前只在 EVENTS 表里挂着，界面能勾选但没有任何发送方，
+        勾了永远收不到 —— 现在由更新检查路径显式调用。
+        """
+        if not self._enabled("update_available"):
+            return False
+        latest = str((info or {}).get("latest") or "").strip()
+        if not latest or not (info or {}).get("has_update"):
+            return False
+        if not self._allowed("update_available:%s" % latest):
+            return False
+        lang = self._ui_lang()
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        current = str((info or {}).get("current") or "")
+        params = {"current": current, "latest": latest}
+        # 标题里带版本号：同一台机器可能连着收到几个版本的通知，
+        # 只写「有新版本」的话分不清是哪一版。
+        title, body = render(
+            "%s 有新版本 %s" % (PREFIX, latest), "%s update available: %s" % (PREFIX, latest),
+            [stamp, "当前版本 %s，最新版本 %s。" % (current or "未知", latest)],
+            [stamp, detail_en("update_available", params)],
+            lang)
+        self.push("update_available", title, body)
+        return True
+
+    def push_guest_stopped(self, node, vmid, name, server_name=""):
+        """虚拟机停机。以前同样只有开关、没有发送方。"""
+        if not self._enabled("guest_stopped"):
+            return False
+        label = server_name or node or ""
+        if not self._allowed("guest_stopped:%s:%s" % (label, vmid)):
+            return False
+        lang = self._ui_lang()
+        stamp = time.strftime("%Y-%m-%d %H:%M")
+        when = "%s · %s" % (label, stamp) if label else stamp
+        head = HEADLINE["guest_stopped"]
+        params = {"node": node, "vmid": vmid, "name": name}
+        guest = str(name or vmid)
+        title, body = render(
+            "%s %s" % (PREFIX, head[0]), "%s %s" % (PREFIX, head[1]),
+            [when, "虚拟机 %s（VMID %s）在节点 %s 上已停机。" % (guest, vmid, node)],
+            [when, detail_en("guest_stopped", params)],
+            lang)
+        self.push("guest_stopped", title, body)
+        return True

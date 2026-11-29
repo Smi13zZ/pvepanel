@@ -256,27 +256,38 @@ def test_observe_records_with_event_key():
     mock = FakeNotify((True, "ok"))
     nt = notifier.Notifier(FakeStore(var, settings()), mock, lambda *_a: None)
     nt.observe({"server": {"name": "pve1"}, "meta": {},
-                "alerts": [{"title": "节点离线", "detail": "节点: pve1"}]}, "pve1")
+                "alerts": [{"title": "节点离线", "detail": "节点: pve1",
+                            "params": {"node": "pve1"}}]}, "pve1")
     recs = notifier.load_notify_log(var)
     check("observe writes a record", len(recs) == 1, len(recs))
     if recs:
         check("event key is the push key, not the collector title",
               recs[0]["event"] == "node_offline", recs[0]["event"])
-        check("title carries both languages",
-              "节点离线" in recs[0]["title"] and "Node offline" in recs[0]["title"],
+        # 一条消息只带一种语言：默认中文面板就只发中文
+        check("title is Chinese only",
+              "节点离线" in recs[0]["title"] and "Node offline" not in recs[0]["title"],
               recs[0]["title"])
 
 
-# ---------------------------------------------------------------- bilingual
+# ---------------------------------------------------------------- language
 
 def test_bilingual_text():
-    check("bilingual joins with a slash",
+    """按语言只发一种；bilingual_* 保留为兼容接口。"""
+    check("bilingual still joins with a slash (compat)",
           notifier.bilingual("甲", "A") == "甲 / A", notifier.bilingual("甲", "A"))
     body = notifier.bilingual_body(["中"], ["EN"])
-    check("body has a blank line between the halves", body == "中\n\nEN", repr(body))
-    check("empty english half adds no separator",
-          notifier.bilingual_body(["中"], []) == "中",
-          repr(notifier.bilingual_body(["中"], [])))
+    check("bilingual_body still keeps the blank line (compat)",
+          body == "中\n\nEN", repr(body))
+
+    # 新的渲染入口：只出一种
+    check("render picks Chinese",
+          notifier.render("中文标题", "EN title", ["中"], ["EN"], "zh")[0] == "中文标题")
+    check("render picks English",
+          notifier.render("中文标题", "EN title", ["中"], ["EN"], "en")[0] == "EN title")
+    _t, b_zh = notifier.render("t", "t", ["中文正文"], ["EN body"], "zh")
+    check("Chinese body has no English", b_zh == "中文正文", repr(b_zh))
+    _t, b_en = notifier.render("t", "t", ["中文正文"], ["EN body"], "en")
+    check("English body has no Chinese", b_en == "EN body", repr(b_en))
 
     class Store(object):
         def __init__(self):
@@ -290,7 +301,7 @@ def test_bilingual_text():
     nt.observe({"server": {"name": "n1"}, "meta": {"auth_failed": True},
                 "alerts": []}, "n1")
     check("auth_failed pushes once", mock.calls == 1, mock.calls)
-    check("auth_failed headline is bilingual",
+    check("auth_failed headline has both languages available",
           notifier.HEADLINE["auth_failed"] == ("Token 失效", "Token invalid"),
           notifier.HEADLINE["auth_failed"])
 

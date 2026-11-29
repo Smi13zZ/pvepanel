@@ -31,6 +31,7 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -178,6 +179,47 @@ CHANNEL_TYPES = {
                     "en": "Incoming webhook URL of your Slack app"},
         },
     },
+    "wecom_app": {
+        "label_zh": "企业微信应用消息",
+        "label_en": "WeCom app message",
+        "secrets": ("corpsecret",),
+        "fields": ("corpid", "corpsecret", "agentid", "touser", "api_base"),
+        "labels": {
+            "corpid": {"zh": "企业 ID (corpid)", "en": "Company ID (corpid)"},
+            "corpsecret": {"zh": "应用 Secret", "en": "App secret"},
+            "agentid": {"zh": "应用 AgentId", "en": "App AgentId"},
+            "touser": {"zh": "接收成员", "en": "Recipients"},
+            "api_base": {"zh": "API 地址（可选）", "en": "API base (optional)"},
+        },
+        "hints": {
+            "corpid": {"zh": "企业微信「我的企业」页里的企业 ID",
+                       "en": "The company ID on the WeCom profile page"},
+            "corpsecret": {"zh": "应用管理页里该应用的 Secret",
+                           "en": "The secret shown on the app's management page"},
+            "agentid": {"zh": "应用详情页里的 AgentId，纯数字",
+                        "en": "Numeric AgentId of the app"},
+            "touser": {"zh": "多个成员用 | 分隔，@all 表示全员",
+                       "en": "Separate members with |; @all means everyone"},
+            "api_base": {"zh": "留空使用 https://qyapi.weixin.qq.com",
+                         "en": "Empty means https://qyapi.weixin.qq.com"},
+        },
+    },
+    "feishu": {
+        "label_zh": "飞书自定义机器人",
+        "label_en": "Feishu bot",
+        "secrets": ("url", "secret"),
+        "fields": ("url", "secret"),
+        "labels": {
+            "url": {"zh": "Webhook 地址", "en": "Webhook URL"},
+            "secret": {"zh": "签名密钥（可选）", "en": "Signing secret (optional)"},
+        },
+        "hints": {
+            "url": {"zh": "群机器人的完整 Webhook 地址",
+                    "en": "Full webhook URL of the group bot"},
+            "secret": {"zh": "机器人开启「签名校验」时必填，未开启留空",
+                       "en": "Required when signature verification is on, otherwise leave empty"},
+        },
+    },
     "webhook": {
         "label_zh": "自定义 Webhook",
         "label_en": "Custom webhook",
@@ -221,6 +263,12 @@ TITLE_PREFIX = "[PVEpanel]"
 # gets rejected with a bare "invalid message content". Stay well under 2048.
 MAX_TEXT_BYTES = 1800
 MAX_TITLE_BYTES = 240
+
+#: 企业微信应用消息的 access_token 缓存：{corpid: (token, 过期时间)}
+_TOKEN_CACHE = {}
+_TOKEN_LOCK = threading.Lock()
+_TOKEN_INVALID_CODES = (40014, 42001, 41001)
+DEFAULT_WECOM_API = "https://qyapi.weixin.qq.com"
 
 # Keys under which a settings blob carries the channel list. store.py calls it
 # notify_channels; a channel-focused patch calls it channels. Both are handled by
@@ -469,29 +517,28 @@ def mask(cfg):
 def format_test(name="", lang="zh"):
     """The canned message a test delivery carries.
 
-    Bilingual in one message: the panel's language setting belongs to a browser,
-    the phone receiving the push belongs to a person, and those are not always
-    the same choice. lang is still accepted so callers do not have to change,
-    but it no longer picks a side - it only decides which half leads.
+    跟真实告警同一套规则：界面是英文就只发英文，是中文就只发中文。
+    以前这里把中英两段拼在一条里，与告警的排版不一致 —— 用户点「测试」
+    看到的样式，和真正收到告警时的样式并不是同一个。
     """
     label_cn = str(name or "").strip() or "这个"
     label_en = str(name or "").strip() or "this"
-    title = "%s 通知测试 / Notification test" % TITLE_PREFIX
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    cn = [
-        "收到这条消息说明「%s」渠道配置正确。" % label_cn,
-        "节点离线、存储告警、磁盘温度、备份失败等事件会推送到这里。",
-        "时间：%s" % now,
-    ]
-    en = [
-        "If you can read this, the '%s' channel is configured correctly." % label_en,
-        "Node offline, storage, disk temperature and backup events arrive here.",
-        "Time: %s" % now,
-    ]
-    # Keep the reading order matching the UI language, so the half that person
-    # actually reads comes first.
-    first, second = (en, cn) if _is_en(lang) else (cn, en)
-    return title, "\n".join(first) + "\n\n" + "\n".join(second)
+    if _is_en(lang):
+        title = "%s Notification test" % TITLE_PREFIX
+        lines = [
+            "If you can read this, the '%s' channel is configured correctly." % label_en,
+            "Node offline, storage, disk temperature and backup events arrive here.",
+            "Time: %s" % now,
+        ]
+    else:
+        title = "%s 通知测试" % TITLE_PREFIX
+        lines = [
+            "收到这条消息说明「%s」渠道配置正确。" % label_cn,
+            "节点离线、存储告警、磁盘温度、备份失败等事件会推送到这里。",
+            "时间：%s" % now,
+        ]
+    return title, "\n".join(lines)
 
 
 # --------------------------------------------------------------------------
@@ -749,6 +796,19 @@ def send(channel, title, body, timeout=8.0):
             status, resp = _post_json(url, {"text": _clip(text_body, MAX_TEXT_BYTES)}, timeout=timeout)
             return _judge(status, resp)
 
+        if ctype == "feishu":
+            url = str(cfg.get("url") or "").strip()
+            if not url.startswith("http"):
+                return False, "Webhook 地址无效"
+            status, text = _post_json(url, _feishu_payload(title, body,
+                                                           cfg.get("secret") or ""),
+                                      timeout=timeout)
+            # 飞书的业务结果在 code 里，0 才是成功
+            return _judge(status, text, "code", 0)
+
+        if ctype == "wecom_app":
+            return _send_wecom_app(cfg, title, body, timeout)
+
         if ctype == "webhook":
             url = str(cfg.get("url") or "").strip()
             if not url.startswith("http"):
@@ -774,3 +834,97 @@ def send(channel, title, body, timeout=8.0):
         return False, str(exc)[:300]
 
 
+# --------------------------------------------------------------------------
+# 企业微信应用消息与飞书
+# --------------------------------------------------------------------------
+def _feishu_payload(title, body, secret):
+    """飞书文本消息；配了签名密钥时带上 timestamp 与 sign。"""
+    payload = {"msg_type": "text", "content": {"text": _compose(title, body)}}
+    secret = str(secret or "").strip()
+    if secret:
+        stamp = str(int(time.time()))
+        to_sign = ("%s\n%s" % (stamp, secret)).encode("utf-8")
+        digest = hmac.new(to_sign, digestmod=hashlib.sha256).digest()
+        payload["timestamp"] = stamp
+        payload["sign"] = base64.b64encode(digest).decode("ascii")
+    return payload
+
+
+def _wecom_base(cfg):
+    base = str(cfg.get("api_base") or "").strip().rstrip("/") or DEFAULT_WECOM_API
+    if not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    return base
+
+
+def _wecom_token(base, corpid, corpsecret, force=False):
+    """换企业微信 access_token，按 corpid 缓存到过期前 2 分钟。"""
+    if not force:
+        with _TOKEN_LOCK:
+            cached = _TOKEN_CACHE.get(corpid)
+            if cached and cached[1] > time.time():
+                return cached[0], None
+    url = ("%s/cgi-bin/gettoken?corpid=%s&corpsecret=%s"
+           % (base, urllib.parse.quote(corpid), urllib.parse.quote(corpsecret)))
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with _opener(url).open(req, timeout=8.0) as resp:
+            detail = resp.read(8192).decode("utf-8", "replace")
+        data = json.loads(detail)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, "获取 access_token 失败：%s" % exc
+    if not isinstance(data, dict) or data.get("errcode") != 0:
+        code = (data or {}).get("errcode") if isinstance(data, dict) else None
+        msg = (data or {}).get("errmsg") if isinstance(data, dict) else ""
+        return None, "%s（errcode %s）" % (msg or "调用失败", code)
+    token = data.get("access_token")
+    if not token:
+        return None, "企业微信未返回 access_token"
+    try:
+        expires = int(data.get("expires_in") or 7200)
+    except (TypeError, ValueError):
+        expires = 7200
+    with _TOKEN_LOCK:
+        _TOKEN_CACHE[corpid] = (token, time.time() + max(60, expires - 120))
+    return token, None
+
+
+def _send_wecom_app(cfg, title, body, timeout):
+    """企业微信应用消息：先换 access_token，再发给指定成员。"""
+    corpid = str(cfg.get("corpid") or "").strip()
+    corpsecret = str(cfg.get("corpsecret") or "").strip()
+    agentid = str(cfg.get("agentid") or "").strip()
+    touser = str(cfg.get("touser") or "").strip() or "@all"
+    base = _wecom_base(cfg)
+
+    if not corpid or not corpsecret:
+        return False, "请填写企业 ID 与应用 Secret"
+    if not agentid.isdigit():
+        return False, "AgentId 必须是数字"
+
+    payload = {
+        "touser": touser,
+        "msgtype": "text",
+        "agentid": int(agentid),
+        "text": {"content": _compose(title, body)},
+        "safe": 0,
+    }
+    for attempt in (1, 2):
+        token, error = _wecom_token(base, corpid, corpsecret, force=(attempt == 2))
+        if not token:
+            return False, error
+        try:
+            _, detail = _post_json("%s/cgi-bin/message/send?access_token=%s"
+                                   % (base, token), payload, timeout=timeout)
+            data = json.loads(detail)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return False, "发送失败：%s" % exc
+        code = data.get("errcode") if isinstance(data, dict) else None
+        if code == 0:
+            return True, "已下发给 %s" % touser
+        if code in _TOKEN_INVALID_CODES and attempt == 1:
+            continue
+        hint = "（请检查企业可信 IP 是否包含本机公网 IP）" if code == 60020 else ""
+        msg = (data or {}).get("errmsg") if isinstance(data, dict) else ""
+        return False, "%s（errcode %s）%s" % (msg or "调用失败", code, hint)
+    return False, "发送失败"

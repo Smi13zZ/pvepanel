@@ -552,6 +552,14 @@ class Handler(BaseHTTPRequestHandler):
                 log=log)
             if isinstance(res, dict) and "available" not in res:
                 res["available"] = True
+            # 发现新版本时推一条；同一版本只推一次（去重在 notifier 里）。
+            # 以前这个事件只有开关没有发送方，勾了永远收不到。
+            if NOTIFIER is not None and isinstance(res, dict) and res.get("has_update"):
+                try:
+                    threading.Thread(target=NOTIFIER.push_update, args=(res,),
+                                     daemon=True).start()
+                except Exception:
+                    pass
             return res
         except Exception as e:
             return {"available": False, "has_update": False, "current": VERSION,

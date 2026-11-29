@@ -130,11 +130,13 @@ def main():
             check("channel id recorded", r.get("channel_id") == "ch1", r.get("channel_id"))
             check("failure reason recorded", bool(r.get("detail")), r.get("detail"))
             title = r.get("title") or ""
-            check("title is bilingual",
-                  "通知测试" in title and "Notification test" in title, title)
+            # 一条消息只带一种语言：默认中文面板就只发中文
+            check("title is Chinese only",
+                  "通知测试" in title and "Notification test" not in title, title)
             body = r.get("body") or ""
-            check("body carries both languages",
-                  "渠道配置正确" in body and "configured correctly" in body, body[:120])
+            check("body is Chinese only",
+                  "渠道配置正确" in body and "configured correctly" not in body,
+                  body[:120])
 
         print("[the record file never holds the channel secret]")
         raw = ""
