@@ -1036,9 +1036,19 @@ def start_background_threads():
     if update_mod is not None:
         stop_u = threading.Event()
 
+        def on_update_found(info):
+            # 后台轮询才是「没人开面板也知道有新版本」的那条路。
+            # poll_loop 只在尚未宣告过的版本上回调，这里再交给 notifier 去重。
+            if NOTIFIER is not None:
+                try:
+                    NOTIFIER.push_update(info)
+                except Exception as exc:  # noqa: BLE001 - 推送不能弄死轮询线程
+                    log("update notify failed: %r" % (exc,))
+
         def loop_update():
             update_mod.poll_loop(STORE.settings, log, stop_u,
-                                 initial_delay=90, interval=3600)
+                                 initial_delay=90, interval=3600,
+                                 notify=on_update_found)
 
         threading.Thread(target=loop_update, name="update-poll", daemon=True).start()
 

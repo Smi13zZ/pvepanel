@@ -223,6 +223,97 @@ off_ch["notify_channels"] = [{"id": "c4", "type": "webhook", "name": "off",
 n11 = make_notifier(off_ch)
 check('关掉的渠道被跳过', len(n11._channels()) == 0, n11._channels())
 
+print('14) 「已推送版本」落盘：进程重启后同一版本不再推一遍')
+STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '_unit_notify_state')
+try:
+    import shutil
+    shutil.rmtree(STATE_DIR, ignore_errors=True)
+except Exception:
+    pass
+os.makedirs(STATE_DIR, exist_ok=True)
+
+n12 = notifier.Notifier(FakeStore(base), FakeNotify(), lambda *a, **k: None,
+                        var_dir=STATE_DIR)
+check('首次推成功', n12.push_update({"has_update": True, "latest": "26.12.1",
+                                    "current": "26.11.30"}) is True)
+state = notifier.load_notify_state(STATE_DIR)
+check('版本号写进了 notify-state.json',
+      state.get("last_update_notified") == "26.12.1", state)
+
+# 新进程 = 新实例，内存里的冷却和记录全是空的
+n13 = notifier.Notifier(FakeStore(base), FakeNotify(), lambda *a, **k: None,
+                        var_dir=STATE_DIR)
+check('重启后同版本不再推',
+      n13.push_update({"has_update": True, "latest": "26.12.1",
+                       "current": "26.11.30"}) is False)
+check('重启后一条都没发', len(n13.notify.sent) == 0, n13.notify.sent)
+check('更高版本照常推',
+      n13.push_update({"has_update": True, "latest": "26.12.2",
+                       "current": "26.11.30"}) is True)
+
+# 一个渠道都没成功时不能记成已推送，否则这条通知就永远丢了
+class DeadNotify:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, ch, title, body):
+        self.sent.append((title, body))
+        return False, "HTTP 500"
+
+
+dead_dir = STATE_DIR + '_dead'
+os.makedirs(dead_dir, exist_ok=True)
+notifier.save_notify_state(dead_dir, {})
+n14 = notifier.Notifier(FakeStore(base), DeadNotify(), lambda *a, **k: None,
+                        var_dir=dead_dir)
+check('全部渠道失败时返回 False',
+      n14.push_update({"has_update": True, "latest": "26.12.9",
+                       "current": "26.11.30"}) is False)
+check('失败不记成已推送',
+      notifier.load_notify_state(dead_dir).get("last_update_notified") != "26.12.9",
+      notifier.load_notify_state(dead_dir))
+# 发送失败还必须把冷却撤掉：_allowed() 在放行时已经写了时间戳，
+# 留着的话接下来一整天都不会再试，用户刚配好渠道也收不到这个版本。
+check('失败后立刻重试仍然放行',
+      n14.push_update({"has_update": True, "latest": "26.12.9",
+                       "current": "26.11.30"}) is False
+      and len(n14.notify.sent) == 2, len(n14.notify.sent))
+
+# 损坏的状态文件当空的处理，不能让通知页或推送整块炸掉
+broken_dir = STATE_DIR + '_broken'
+os.makedirs(broken_dir, exist_ok=True)
+with open(os.path.join(broken_dir, 'notify-state.json'), 'w', encoding='utf-8') as f:
+    f.write('{ not json')
+n15 = notifier.Notifier(FakeStore(base), FakeNotify(), lambda *a, **k: None,
+                        var_dir=broken_dir)
+check('状态文件损坏时照常推',
+      n15.push_update({"has_update": True, "latest": "26.12.3",
+                       "current": "26.11.30"}) is True)
+check('损坏后重写为正常 JSON',
+      notifier.load_notify_state(broken_dir).get("last_update_notified") == "26.12.3",
+      notifier.load_notify_state(broken_dir))
+
+for d in (STATE_DIR, dead_dir, broken_dir):
+    try:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
+
+print('15) 后台轮询确实把 notify 回调接上了（防止再次只改前台）')
+import io
+import re
+panel_src = io.open(os.path.join(REPO, 'app', 'server', 'pvepanel.py'),
+                    encoding='utf-8').read()
+m = re.search(r'update_mod\.poll_loop\((?:[^()]|\([^()]*\))*\)', panel_src, re.S)
+check('pvepanel.py 里能找到 poll_loop 调用', m is not None)
+call = m.group(0) if m else ''
+check('poll_loop 传了 notify=', 'notify=' in call, call[:300])
+check('notify 指向 on_update_found', 'notify=on_update_found' in call, call[:300])
+check('回调里调用了 push_update', 'push_update' in panel_src)
+# 前台那条路也不能被顺手删掉
+check('前台 _update_check 仍会推', 'NOTIFIER.push_update' in panel_src)
+
 print('')
 if FAILS:
     print('FAILED: ' + ', '.join(FAILS))

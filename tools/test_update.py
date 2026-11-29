@@ -513,6 +513,49 @@ def test_poll_loop(c):
         announce_count = len([m for m in logs if "发现新版本" in m])
         c.eq(announce_count, 1, "同一版本不会每小时重复播报")
 
+        # notify 回调：没人开面板时，新版本通知就靠这一条传给 notifier。
+        # 曾经 poll_loop 收不到 notify 参数（调用方没传），回调永远是 None，
+        # 后台查出新版本却一条通知都发不出去，而日志里一切正常。
+        s.set("new_api")
+        update.reset()
+        stop_n = threading.Event()
+        got = []
+
+        def on_found(info):
+            got.append(info)
+
+        t_n = threading.Thread(target=update.poll_loop, args=(
+            get_settings, logs.append, stop_n, 0.05, 0.2), kwargs={"notify": on_found},
+            daemon=True)
+        t_n.start()
+        stop_n.wait(0.6)
+        stop_n.set()
+        t_n.join(3)
+        c.eq(len(got), 1, "notify 回调被调用且只对同一版本调一次")
+        c.ok(bool(got) and got[0].get("has_update") is True, "回调拿到的是 has_update=True",
+             got[:1])
+        c.ok(bool(got) and got[0].get("latest"), "回调带上了最新版本号", got[:1])
+
+        # 回调抛异常不能弄死轮询线程
+        s.set("new_api")
+        update.reset()
+        stop_x = threading.Event()
+        boom = {"n": 0}
+
+        def bad_notify(info):
+            boom["n"] += 1
+            raise RuntimeError("渠道全挂了")
+
+        t_x = threading.Thread(target=update.poll_loop, args=(
+            get_settings, logs.append, stop_x, 0.05, 0.2), kwargs={"notify": bad_notify},
+            daemon=True)
+        t_x.start()
+        stop_x.wait(0.8)
+        stop_x.set()
+        t_x.join(3)
+        c.ok(boom["n"] >= 1, "notify 被调用过", boom)
+        c.ok(any("新版本通知回调失败" in m for m in logs), "回调异常被记进日志", repr(logs[-4:]))
+
         # 关闭开关后不再查询
         s.set("new_api")
         update.reset()

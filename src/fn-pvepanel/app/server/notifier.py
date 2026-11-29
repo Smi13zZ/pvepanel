@@ -33,6 +33,56 @@ NOTIFY_LOG_MAX = 300
 NOTIFY_LOG_BODY = 600
 NOTIFY_LOG_LOCK = threading.Lock()
 
+#: Which release has already been announced. Persisted, because the background
+#: version poll runs in a long-lived process but the process itself does not:
+#: an in-memory marker forgets on every restart (and every upgrade), so the same
+#: release gets announced again out of nowhere. 0600 next to the config.
+NOTIFY_STATE_NAME = "notify-state.json"
+NOTIFY_STATE_LOCK = threading.Lock()
+
+
+def notify_state_path(var_dir):
+    return os.path.join(var_dir, NOTIFY_STATE_NAME) if var_dir else ""
+
+
+def load_notify_state(var_dir):
+    """The small persisted notify bookkeeping. Missing or broken file = {}."""
+    path = notify_state_path(var_dir)
+    if not path:
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_notify_state(var_dir, state):
+    """Atomic write, same reasoning as the delivery log: no half file."""
+    path = notify_state_path(var_dir)
+    if not path:
+        return False
+    try:
+        os.makedirs(var_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(state if isinstance(state, dict) else {}, f,
+                      ensure_ascii=False, indent=1)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
 
 def notify_log_path(var_dir):
     return os.path.join(var_dir, NOTIFY_LOG_NAME) if var_dir else ""
@@ -439,10 +489,15 @@ class Notifier:
             return "zh"
 
     def push_update(self, info):
-        """发现新版本时推一条；同一个版本只推一次。
+        """发现新版本时推一条；同一个版本只推一次，跨重启也不重复。
 
         这个事件以前只在 EVENTS 表里挂着，界面能勾选但没有任何发送方，
-        勾了永远收不到 —— 现在由更新检查路径显式调用。
+        勾了永远收不到。现在两条路径都会调到这里：前台「检查更新」与后台
+        每小时轮询（后者才是重点——没人开面板时也得知道有新版本）。
+
+        去重分两层：内存冷却挡住一小时一轮的重复；已推送的版本号另外落盘，
+        否则进程升级/重启后内存清空，同一个版本会再推一次。
+        只有真的至少送达一个渠道才记成「已推送」，全部失败时留待下次重试。
         """
         if not self._enabled("update_available"):
             return False
@@ -450,6 +505,8 @@ class Notifier:
         if not latest or not (info or {}).get("has_update"):
             return False
         if not self._allowed("update_available:%s" % latest):
+            return False
+        if load_notify_state(self.var_dir).get("last_update_notified") == latest:
             return False
         lang = self._ui_lang()
         stamp = time.strftime("%Y-%m-%d %H:%M")
@@ -462,8 +519,18 @@ class Notifier:
             [stamp, "当前版本 %s，最新版本 %s。" % (current or "未知", latest)],
             [stamp, detail_en("update_available", params)],
             lang)
-        self.push("update_available", title, body)
-        return True
+        sent = self.push("update_available", title, body)
+        if sent:
+            with NOTIFY_STATE_LOCK:
+                state = load_notify_state(self.var_dir)
+                state["last_update_notified"] = latest
+                save_notify_state(self.var_dir, state)
+        else:
+            # 一个渠道都没成功：把内存冷却也撤掉，否则 _allowed() 已经在放行时
+            # 记了时间戳，接下来 24 小时都不再尝试 —— 用户刚把渠道配好、
+            # 或者只是当时的网络抖了一下，这个版本的通知就再也收不到了。
+            self._unarm("update_available:%s" % latest)
+        return sent > 0
 
     def push_guest_stopped(self, node, vmid, name, server_name=""):
         """虚拟机停机。以前同样只有开关、没有发送方。"""
