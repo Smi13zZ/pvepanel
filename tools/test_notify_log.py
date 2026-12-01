@@ -272,12 +272,9 @@ def test_observe_records_with_event_key():
 # ---------------------------------------------------------------- language
 
 def test_bilingual_text():
-    """按语言只发一种；bilingual_* 保留为兼容接口。"""
-    check("bilingual still joins with a slash (compat)",
-          notifier.bilingual("甲", "A") == "甲 / A", notifier.bilingual("甲", "A"))
-    body = notifier.bilingual_body(["中"], ["EN"])
-    check("bilingual_body still keeps the blank line (compat)",
-          body == "中\n\nEN", repr(body))
+    """按语言只发一种；旧的双语拼接接口已移除。"""
+    check("bilingual 已移除", not hasattr(notifier, "bilingual"))
+    check("bilingual_body 已移除", not hasattr(notifier, "bilingual_body"))
 
     # 新的渲染入口：只出一种
     check("render picks Chinese",

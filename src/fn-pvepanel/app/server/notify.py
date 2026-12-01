@@ -731,34 +731,9 @@ def update_message(app, current, latest, notes, lang="zh", when=""):
 
 
 def _has_cjk(text):
+    """文本里有没有汉字。英文界面下用它决定要不要换掉中文渠道名。"""
     return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
 
-
-def test_message(app, channel_name, lang="zh", type_label="", when=""):
-    """测试通知的固定排版，返回 (title, body)。
-
-    标题统一用「通知测试」，正文写清这条消息是从哪个渠道配置发出来的 ——
-    手上开着好几个渠道时，光看「测试成功」分不出是哪一条通了。
-    """
-    lang = normalize_lang(lang)
-    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
-    name = str(channel_name or "").strip()
-    label = str(type_label or "").strip()
-    if lang == "en":
-        # 英文界面下渠道名若是中文就换成渠道类型的英文名：英文消息里夹一行
-        # 中文，比不写渠道名更让人困惑。
-        shown = name if (name and not _has_cjk(name)) else (label or name or "this channel")
-        title = "%s notification test" % app
-        lines = ["Channel: %s" % shown,
-                 "Content: this message confirms the channel works.",
-                 "Time: %s" % when]
-    else:
-        shown = name or label or "未命名"
-        title = "%s 通知测试" % app
-        lines = ["渠道：%s" % shown,
-                 "内容：收到这条消息说明该渠道配置正确。",
-                 "时间：%s" % when]
-    return title, "\n".join(lines)
 
 def _dingtalk_url(url, secret):
     """Append timestamp+sign when the DingTalk bot has signing enabled.

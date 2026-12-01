@@ -213,30 +213,14 @@ HEADLINE = {
 }
 
 
-def bilingual(zh, en):
-    """'中文 / English' - the title form every push uses."""
-    return "%s / %s" % (zh, en)
-
-
-def bilingual_body(zh_lines, en_lines):
-    """Chinese lines, a blank line, then the English lines.
-
-    The blank line matters: without it a body that already wraps reads as one
-    run-on paragraph and the reader cannot tell where one language stops.
-    """
-    zh = [ln for ln in zh_lines if ln is not None and ln != ""]
-    en = [ln for ln in en_lines if ln is not None and ln != ""]
-    return "\n".join(zh) + ("\n\n" + "\n".join(en) if en else "")
-
-
 # --------------------------------------------------------------------------
 # 按语言渲染正文
 # --------------------------------------------------------------------------
-#: collector 每条告警都带 (key, params) 这两份结构化数据，所以英文可以在这里
-#: 重新拼出来。以前的做法是把中文 detail 原样放进英文段 —— 英文用户收到的
-#: 「英文」其实还是中文，那是最容易糊弄过去的一种半成品。
-#: 英文也与中文一样按 (key, params) 拼，且同样不带节点名 —— 正文第一行的
-#: Server: 已经写过了。少了主语读起来仍然是完整一句，重复节点名才是真碍事。
+#: collector 每条告警都带 (key, params) 这两份结构化数据，所以正文可以在这里
+#: 按界面语言重新拼出来，而不是直接用 collector 的中文 detail。
+#:
+#: 中英两侧都不带节点名：正文第一行的「服务器：」已经写过了，重复一遍在手机上
+#: 正好把真正的信息挤下去。中文侧还负责去掉「3 台」这类数字与量词之间的空格。
 DETAIL_EN = {
     "perm": lambda p: "Some data is unreadable; check that PVEAuditor is granted "
                       "on / with Propagate checked",
