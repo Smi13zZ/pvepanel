@@ -41,6 +41,17 @@ import time
 import urllib.error
 import urllib.request
 
+#: 由 pvepanel 启动时注入：url -> opener（未配代理时返回 None）。
+#: installer 不能直接 import update（update 里没有反向依赖，但 pvepanel 两者都
+#: 要导入，放在这里注入能避免加载顺序问题）。None 表示按默认直连。
+_proxy_opener = None
+
+
+def set_proxy_opener(fn):
+    """注册「按 URL 造 opener」的函数；传 None 恢复直连。"""
+    global _proxy_opener
+    _proxy_opener = fn if callable(fn) else None
+
 APP_NAME = "fn-pvepanel"
 # The state machine the API exposes. "failed" is terminal until the next attempt.
 #
@@ -379,7 +390,12 @@ def download(url, dest, limit=DOWNLOAD_LIMIT, on_progress=None, timeout=HTTP_TIM
     req = urllib.request.Request(url, headers={"User-Agent": APP_NAME})
     total = 0
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        # 下载与查版本走同一套代理配置：用户在更新页填了代理，两处都要生效，
+        # 否则会出现「能查到新版本但下载一直超时」这种半通不通的状态。
+        # _proxy_opener 由 pvepanel 在启动时注入（这里 import update 会循环依赖）。
+        resp = (_proxy_opener(url).open(req, timeout=timeout)
+                if _proxy_opener is not None
+                else urllib.request.urlopen(req, timeout=timeout))
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 0) or 0)
         raise UpdateError(error_code(exc) or "checkFailed",

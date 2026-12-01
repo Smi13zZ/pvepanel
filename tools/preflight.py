@@ -79,7 +79,8 @@ else:
 
 for name in ("test_bootstrap", "test_maint", "test_upgrade_installer",
              "test_notify", "test_notify_log", "test_storage", "test_update",
-             "test_clean_log", "test_notify_format"):
+             "test_clean_log", "test_notify_format",
+             "test_update_proxy"):
     step(name, [sys.executable, os.path.join(ROOT, "tools", name + ".py")])
 
 # Release 正文的 Markdown 渲染器：渲染效果 + 注入防护，两类断言缺一不可。

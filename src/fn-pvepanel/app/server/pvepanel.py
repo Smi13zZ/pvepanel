@@ -271,6 +271,19 @@ class Handler(BaseHTTPRequestHandler):
                     SETTINGS_LOCK.release()
                 if "refresh" in body or "timeframe" in body:
                     COLLECT.invalidate()
+                # 代理改了就立刻生效，不必重启：用户填完地址马上点「检查更新」
+                # 就该走新代理，否则会以为没保存成功。
+                if "update_proxy" in body and update_mod is not None:
+                    raw = str(body.get("update_proxy") or "").strip()
+                    try:
+                        applied = update_mod.set_proxy(raw)
+                        out["update_proxy"] = applied
+                        # 填了 socks:// 这类不支持的协议时明确告诉用户被忽略了，
+                        # 否则他会以为代理生效了，实际仍在直连。
+                        if raw and not applied and update_mod.proxy_unsupported(raw):
+                            out["update_proxy_warning"] = "proxyUnsupported"
+                    except Exception as e:  # noqa: BLE001
+                        log("apply update proxy failed: %r" % (e,))
                 return self._json({"ok": True, "settings": out, "servers": STORE.public_servers()})
             if path == "/api/server":
                 rec = STORE.upsert_server(body)
@@ -1036,6 +1049,19 @@ def start_background_threads():
             installer_mod.set_context(var_dir=var_dir(), current=VERSION)
         except Exception:
             pass
+
+    # 更新用的代理：配置里存着，启动时读一次装到 update 模块上，并把同一个
+    # opener 工厂交给 installer，让「查版本」与「下载安装包」走同一条出网路径。
+    if update_mod is not None:
+        try:
+            update_mod.set_proxy((STORE.settings() or {}).get("update_proxy") or "")
+        except Exception as e:  # noqa: BLE001 - 配了个坏代理不能让面板起不来
+            log("update proxy init failed: %r" % (e,))
+        if installer_mod is not None:
+            try:
+                installer_mod.set_proxy_opener(update_mod._opener)
+            except Exception as e:  # noqa: BLE001
+                log("installer proxy hook failed: %r" % (e,))
 
     if update_mod is not None:
         stop_u = threading.Event()

@@ -62,6 +62,10 @@ DEFAULTS = {
     "update_repo": "",
     "update_api_base": "",
     "update_web_base": "",
+    # Only the update requests (version check + package download) go through
+    # this proxy. Empty means direct. Kept out of the generic HTTP client on
+    # purpose: a panel must not silently reroute traffic it was not asked to.
+    "update_proxy": "",
     # Maintenance: automatic configuration backups live entirely on this device.
     # The names match maint.auto_settings(), which owns the range clamping.
     "auto_backup_enabled": False,
@@ -204,7 +208,7 @@ class Store:
                     except (TypeError, ValueError):
                         continue
                 elif k in ("theme", "lang", "active", "update_repo",
-                           "update_api_base", "update_web_base"):
+                           "update_api_base", "update_web_base", "update_proxy"):
                     v = str(v or "").strip()
                     v = str(v)
                 self._cfg[k] = v

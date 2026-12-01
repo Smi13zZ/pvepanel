@@ -42,6 +42,7 @@
     square: svg('<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/>', 15),
     plus: svg('<path d="M12 5v14M5 12h14"/>', 16),
     download: svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>', 16),
+    rocket: svg('<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 6.5-6 9a22.35 22.35 0 0 1-3.95 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>'),
     folder: svg('<path d="M4 20a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2z"/>', 16),
     arrowRight: svg('<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>', 20),
     spark: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>', 20),
@@ -80,6 +81,8 @@
         servers: [], activeId: "",
         notify: { types: {}, channels: [], available: false },
         updateInfo: {}, updateChecking: false,
+        // 更新代理：界面草稿。保存后由后端收敛过的值回填。
+        updateProxy: "", updateProxySaving: false,
         snapshot: null,
         FMT: window.FMT,
         toasts: [], diag: {}, logLines: [],
@@ -600,6 +603,8 @@
           const r = await API.bootstrap(force, this.activeId, this.timeframe);
           this.appVersion = r.app.version;
           this.settings = Object.assign(this.settings, r.settings || {});
+          // 代理输入框跟着已保存的值走：换浏览器打开也能看到当前生效的地址。
+          this.updateProxy = (r.settings && r.settings.update_proxy) || "";
           this.servers = r.servers || [];
           this.activeId = (r.settings && r.settings.active) || (this.servers[0] && this.servers[0].id) || "";
           if (r.notify) this.notify = r.notify;
@@ -862,6 +867,38 @@
         } finally {
           this.saving = false;
         }
+      },
+
+      // ---- 更新代理 ----
+      // 只作用于「查版本」与「下载安装包」两条出网路径，不影响面板访问 PVE。
+      async saveUpdateProxy() {
+        if (this.updateProxySaving) return;
+        this.updateProxySaving = true;
+        try {
+          const r = await API.saveSettings({ update_proxy: this.updateProxy });
+          this.settings = Object.assign(this.settings, r.settings || {});
+          // 后端会把地址收敛（补 http://、丢掉不支持的协议），以它返回的为准，
+          // 否则用户看到的和实际生效的不一致。
+          this.updateProxy = (r.settings && r.settings.update_proxy) || "";
+          const warn = (r.settings && r.settings.update_proxy_warning) || "";
+          if (warn) {
+            // 填了不支持的协议被忽略：必须说出来，否则用户以为代理生效了。
+            this.toast(t("update.code." + warn), "err");
+          } else if (this.updateProxy) {
+            this.toast(t("update.proxySaved"));
+          } else {
+            this.toast(t("update.proxyCleared"));
+          }
+        } catch (e) {
+          this.toast(String(e.message || e), "err");
+        } finally {
+          this.updateProxySaving = false;
+        }
+      },
+
+      async clearUpdateProxy() {
+        this.updateProxy = "";
+        await this.saveUpdateProxy();
       },
 
       async runDiagnose() {

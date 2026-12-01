@@ -292,6 +292,72 @@ def _user_agent():
     return "fn-pvepanel/" + version
 
 
+# --------------------------------------------------------------------- proxy
+
+#: 更新相关的请求（查版本 + 下载安装包）单独走这层 opener。
+#:
+#: 为什么要这个：GitHub 在部分网络环境下直连不通，而系统级代理设置在 fpk 里
+#: 既不能保证存在、也不该被一个面板应用去改。给用户一个只作用于本应用更新
+#: 请求的代理开关，是唯一不越界的做法。
+#:
+#: 空值 = 直连。支持 http:// 与 socks5://；带认证就写成
+#: http://user:pass@host:port，urllib 会自己处理。
+_PROXY = {"url": ""}
+
+#: 允许的代理协议。SOCKS 需要第三方库，标准库没有，所以不列在这里 ——
+#: 填了会在 normalize_proxy 里被拒（当作直连），并给用户一句明确提示。
+_PROXY_SCHEMES = ("http://", "https://")
+
+
+def normalize_proxy(value):
+    """把用户填的代理地址收敛成可直接用的形式；不合法返回空串（等于直连）。
+
+    「没填空格」「填了个 host:port 忘了协议」这两种最容易发生，后者自动补
+    http:// —— 否则 urllib 会把它当相对路径，报一个完全看不懂的错。
+    SOCKS 需要第三方库，标准库不带，所以只认 http/https；填了 socks 会落到
+    空串（直连），界面上的说明已经写清了支持哪些协议。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    if not text.lower().startswith(_PROXY_SCHEMES):
+        return ""
+    return text
+
+
+def proxy_unsupported(value):
+    """填的值看起来是代理地址、但协议不受支持时返回 True（用于给出提示）。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    return "://" in text and not text.startswith(_PROXY_SCHEMES)
+
+
+def set_proxy(value):
+    """设置后续更新请求使用的代理；空串表示直连。返回收敛后的值。"""
+    _PROXY["url"] = normalize_proxy(value)
+    return _PROXY["url"]
+
+
+def get_proxy():
+    return _PROXY["url"]
+
+
+def _opener(url):
+    """按当前代理配置造 opener。没配代理时返回 None，交给 urllib 默认行为。
+
+    返回 None 而不是一个空 ProxyHandler：后者会顺手禁掉环境变量里的代理，
+    在我们没配置的时候反而改变了默认行为。
+    """
+    proxy = _PROXY["url"]
+    if not proxy:
+        return None
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+
+
 def _http_get(url, timeout, accept=None):
     """GET a URL as text, translating every failure into a CheckError.
 
@@ -302,8 +368,11 @@ def _http_get(url, timeout, accept=None):
     if accept:
         headers["Accept"] = accept
     req = urllib.request.Request(url, headers=headers)
+    opener = _opener(url)
     try:
-        if url.lower().startswith("https"):
+        if opener is not None:
+            resp = opener.open(req, timeout=timeout)
+        elif url.lower().startswith("https"):
             resp = urllib.request.urlopen(
                 req, timeout=timeout, context=ssl.create_default_context())
         else:
