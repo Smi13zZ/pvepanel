@@ -22,9 +22,11 @@ CASES = [
     (r"D:\Workspace\DSH\pve-panel\src\fn-pvepanel\app\web\index.html",
      r"D:\Workspace\DSH\pve-panel\src\fn-pvepanel\app\web\js\app.js",
      "updateNotesHtml", "prop"),
+    # 发布说明优先用 notes_md（保留 Markdown 结构的那一份），
+    # 没有时回落到 notes（接口路径直接给 Markdown）。
     (r"D:\Workspace\DSH\fn-fail2ban-upgrade\src\pkg\fn-fail2ban\app\web\app.js",
      r"D:\Workspace\DSH\fn-fail2ban-upgrade\src\pkg\fn-fail2ban\app\web\app.js",
-     "renderNotes(info.notes)", "call"),
+     "renderNotes(notesText)", "call"),
 ]
 
 fails = []
@@ -59,4 +61,13 @@ if fails:
     for f in fails:
         print("FAIL", f)
     sys.exit(1)
+
+# 发布说明的数据来源：必须先取 notes_md 再回落 notes。
+# 只改调用点而不改取值，等于仍然拿摊平文本渲染 —— 加粗会继续丢失。
+_f2b = io.open(r"D:\Workspace\DSH\fn-fail2ban-upgrade\src\pkg\fn-fail2ban\app\web\app.js",
+               encoding="utf-8").read()
+if "info.notes_md || info.notes" not in _f2b:
+    print("FAIL fail2ban 发布说明没有优先取 notes_md（加粗会丢失）")
+    sys.exit(1)
+
 print("OK   模板与定义方式一致（computed 当属性 / methods 加括号）")
