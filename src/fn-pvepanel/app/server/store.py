@@ -66,6 +66,10 @@ DEFAULTS = {
     # this proxy. Empty means direct. Kept out of the generic HTTP client on
     # purpose: a panel must not silently reroute traffic it was not asked to.
     "update_proxy": "",
+    # GitHub API token (optional): anonymous quota is 60/hour per egress IP,
+    # which a shared home connection rarely has left. A token makes it
+    # 5,000/hour counted per token. Empty string means anonymous.
+    "update_token": "",
     # Maintenance: automatic configuration backups live entirely on this device.
     # The names match maint.auto_settings(), which owns the range clamping.
     "auto_backup_enabled": False,
@@ -208,7 +212,8 @@ class Store:
                     except (TypeError, ValueError):
                         continue
                 elif k in ("theme", "lang", "active", "update_repo",
-                           "update_api_base", "update_web_base", "update_proxy"):
+                           "update_api_base", "update_web_base", "update_proxy",
+                           "update_token"):
                     v = str(v or "").strip()
                     v = str(v)
                 self._cfg[k] = v

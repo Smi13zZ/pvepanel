@@ -82,7 +82,9 @@
         notify: { types: {}, channels: [], available: false },
         updateInfo: {}, updateChecking: false,
         // 更新代理：界面草稿。保存后由后端收敛过的值回填。
-        updateProxy: "", updateProxySaving: false,
+        updateProxy: "",
+        updateToken: "",
+        updateTokenSaving: false, updateProxySaving: false,
         snapshot: null,
         FMT: window.FMT,
         toasts: [], diag: {}, logLines: [],
@@ -244,6 +246,16 @@
         }
         if (info.checked) return t("update.detail.ok");
         return "";
+      },
+      /* 配额那一行：后端从 x-ratelimit-* 抓到 quota，写清是匿名还是带 token */
+      quotaText() {
+        const q = (this.updateInfo && this.updateInfo.quota) || {};
+        if (q.limit === undefined) return "";
+        return this.t("update.quotaLine", {
+          remaining: q.remaining === undefined ? "—" : q.remaining,
+          limit: q.limit,
+          mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
+        });
       },
       updateProgressKnown() {
         return this.updateProgressTotal > 0;
@@ -902,6 +914,32 @@
       async clearUpdateProxy() {
         this.updateProxy = "";
         await this.saveUpdateProxy();
+      },
+
+      // ---- GitHub Token ----
+      // 匿名额度按出口 IP 计（60/小时），带 token 是 5000/小时、按 token 计。
+      // 只影响 API 请求；token 只发给 api.github.com，不带去代理或下载地址。
+      async saveUpdateToken() {
+        if (this.updateTokenSaving) return;
+        this.updateTokenSaving = true;
+        try {
+          const r = await API.saveSettings({ update_token: this.updateToken });
+          this.settings = Object.assign(this.settings, r.settings || {});
+          // 后端会去掉首尾空白（粘过来的 token 常带换行），以返回值回填输入框。
+          this.updateToken = (r.settings && r.settings.update_token) || "";
+          this.toast(t(this.updateToken ? "update.tokenSaved" : "update.tokenCleared"));
+          // 换了 token，配额也变了：强制重查一次让显示跟上。
+          this.checkUpdate(true);
+        } catch (e) {
+          this.toast(String(e.message || e), "err");
+        } finally {
+          this.updateTokenSaving = false;
+        }
+      },
+
+      async clearUpdateToken() {
+        this.updateToken = "";
+        await this.saveUpdateToken();
       },
 
       async runDiagnose() {

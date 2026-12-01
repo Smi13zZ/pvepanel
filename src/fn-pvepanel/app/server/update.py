@@ -276,7 +276,14 @@ def _describe(exc):
     if isinstance(exc, urllib.error.HTTPError):
         code = int(getattr(exc, "code", 0) or 0)
         if code in (403, 429):
-            return "rate_limited", "HTTP %d（GitHub 接口限流）" % code
+            # 403 means two different things; say which one applies.
+            if _UPDATE_TOKEN:
+                hint = ("HTTP %d（GitHub rejected the token: it may be invalid "
+                        "or its quota is exhausted）" % code)
+            else:
+                hint = ("HTTP %d（GitHub rate limit: anonymous quota is counted "
+                        "per egress IP, 60 per hour）" % code)
+            return "rate_limited", hint
         if code == 404:
             return "not_found", "HTTP 404（仓库或发布不存在）"
         return "http", "HTTP %d" % code
@@ -345,6 +352,72 @@ def get_proxy():
     return _PROXY["url"]
 
 
+# ------------------------------------------------------------- GitHub token ---
+# Anonymous API quota is counted per egress IP: 60 requests per hour. A home
+# connection shares that address with several devices, so the quota runs out and
+# every version check falls back to the atom feed. A token raises the limit to
+# 5,000 per hour, counted per token, and keeps us on the JSON API where the
+# release body is the original Markdown.
+_UPDATE_TOKEN = ""
+
+#: Rate-limit snapshot from the last API response.
+_RATE = {}
+
+
+def set_token(token):
+    """Injected at startup; an empty string goes back to anonymous."""
+    global _UPDATE_TOKEN
+    _UPDATE_TOKEN = str(token or "").strip()
+
+
+def get_token():
+    return _UPDATE_TOKEN
+
+
+def _auth_headers(url):
+    """Only ever send the token to api.github.com.
+
+    This is the security boundary: the token must never travel to a proxy, a
+    release download URL, or any third-party host.
+    """
+    if not _UPDATE_TOKEN:
+        return {}
+    if not str(url or "").lower().startswith("https://api.github.com/"):
+        return {}
+    return {"Authorization": "Bearer " + _UPDATE_TOKEN}
+
+
+def _remember_rate(headers):
+    """Keep x-ratelimit-* so the UI can show how much quota is left."""
+    if not headers:
+        return
+    try:
+        limit = headers.get("x-ratelimit-limit")
+        remaining = headers.get("x-ratelimit-remaining")
+        reset = headers.get("x-ratelimit-reset")
+    except AttributeError:
+        return
+    if limit is None and remaining is None:
+        return
+    try:
+        _RATE.clear()
+        if limit is not None:
+            _RATE["limit"] = int(limit)
+        if remaining is not None:
+            _RATE["remaining"] = int(remaining)
+        if reset is not None:
+            _RATE["reset"] = int(reset)
+    except (TypeError, ValueError):
+        pass
+
+
+def quota():
+    """Current quota snapshot; empty dict when nothing has been checked yet."""
+    out = dict(_RATE)
+    out["authenticated"] = bool(_UPDATE_TOKEN)
+    return out
+
+
 def _opener(url):
     """按当前代理配置造 opener。没配代理时返回 None，交给 urllib 默认行为。
 
@@ -367,6 +440,7 @@ def _http_get(url, timeout, accept=None):
     headers = {"User-Agent": _user_agent()}
     if accept:
         headers["Accept"] = accept
+    headers.update(_auth_headers(url))
     req = urllib.request.Request(url, headers=headers)
     opener = _opener(url)
     try:
@@ -380,8 +454,14 @@ def _http_get(url, timeout, accept=None):
     except urllib.error.HTTPError as exc:
         code = int(getattr(exc, "code", 0) or 0)
         if code in (403, 429):
-            raise CheckError("rate_limited", "HTTP %d（GitHub 接口限流）" % code,
-                             code="gh403")
+            # 403 means two different things; say which one applies.
+            if _UPDATE_TOKEN:
+                hint = ("HTTP %d（GitHub rejected the token: it may be invalid "
+                        "or its quota is exhausted）" % code)
+            else:
+                hint = ("HTTP %d（GitHub rate limit: anonymous quota is counted "
+                        "per egress IP, 60 per hour）" % code)
+            raise CheckError("rate_limited", hint, code="gh403")
         if code == 404:
             raise CheckError("not_found", "HTTP 404（仓库或发布不存在）",
                              code="gh404")
@@ -404,6 +484,7 @@ def _http_get(url, timeout, accept=None):
                          code=_wire_code(exc))
     try:
         with resp:
+            _remember_rate(getattr(resp, "headers", None))
             body = resp.read()
     except (socket.timeout, TimeoutError):
         raise CheckError("timeout", "读取响应超时", code="netTimeout")
@@ -709,6 +790,9 @@ def _lookup(current, repo, api, web, timeout, emit):
     out["html_url"] = rel.get("html_url") or ""
     out["url"] = out["html_url"]
     out["source"] = rel.get("source") or ""
+    # Quota snapshot: the UI shows whether this is the anonymous 60/hour limit
+    # or the token's 5,000/hour, and how much is left.
+    out["quota"] = quota()
     assets = rel.get("assets") or []
     if not assets:
         try:

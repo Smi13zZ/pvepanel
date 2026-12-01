@@ -284,6 +284,12 @@ class Handler(BaseHTTPRequestHandler):
                             out["update_proxy_warning"] = "proxyUnsupported"
                     except Exception as e:  # noqa: BLE001
                         log("apply update proxy failed: %r" % (e,))
+                # token 同理：保存后立刻生效，用户不必重启面板
+                if "update_token" in body and update_mod is not None:
+                    try:
+                        update_mod.set_token(body.get("update_token") or "")
+                    except Exception as e:  # noqa: BLE001
+                        log("apply update token failed: %r" % (e,))
                 return self._json({"ok": True, "settings": out, "servers": STORE.public_servers()})
             if path == "/api/server":
                 rec = STORE.upsert_server(body)
@@ -1057,6 +1063,12 @@ def start_background_threads():
             update_mod.set_proxy((STORE.settings() or {}).get("update_proxy") or "")
         except Exception as e:  # noqa: BLE001 - 配了个坏代理不能让面板起不来
             log("update proxy init failed: %r" % (e,))
+        try:
+            # 匿名额度按出口 IP 计（60/小时），共享出口常常抢不到；
+            # 带上 token 是 5000/小时。
+            update_mod.set_token((STORE.settings() or {}).get("update_token") or "")
+        except Exception as e:  # noqa: BLE001
+            log("update token init failed: %r" % (e,))
         if installer_mod is not None:
             try:
                 installer_mod.set_proxy_opener(update_mod._opener)
