@@ -235,29 +235,72 @@ def bilingual_body(zh_lines, en_lines):
 #: collector 每条告警都带 (key, params) 这两份结构化数据，所以英文可以在这里
 #: 重新拼出来。以前的做法是把中文 detail 原样放进英文段 —— 英文用户收到的
 #: 「英文」其实还是中文，那是最容易糊弄过去的一种半成品。
+#: 英文也与中文一样按 (key, params) 拼，且同样不带节点名 —— 正文第一行的
+#: Server: 已经写过了。少了主语读起来仍然是完整一句，重复节点名才是真碍事。
 DETAIL_EN = {
-    "node_offline": lambda p: "%s is offline" % p.get("node", ""),
-    "storage_high": lambda p: "%s/%s is %.0f%% full" % (
-        p.get("node", ""), p.get("storage", ""), float(p.get("pct") or 0)),
-    "load_high": lambda p: "%s 1-minute load %s (%d cores)" % (
-        p.get("node", ""), p.get("load", ""), int(p.get("cores") or 0)),
-    "mem_high": lambda p: "%s is %.0f%% used" % (
-        p.get("node", ""), float(p.get("pct") or 0)),
+    "perm": lambda p: "Some data is unreadable; check that PVEAuditor is granted "
+                      "on / with Propagate checked",
+    "node_offline": lambda p: "Node is offline",
+    "no_quorum": lambda p: "The cluster has lost quorum; writes will be rejected",
+    "storage_high": lambda p: "%s is %.0f%% full" % (
+        p.get("storage", ""), float(p.get("pct") or 0)),
+    "load_high": lambda p: "1-minute load %s across %d cores" % (
+        p.get("load", ""), int(p.get("cores") or 0)),
+    "mem_high": lambda p: "Memory is %.0f%% used" % float(p.get("pct") or 0),
     "backup_missing": lambda p: "%d guest(s) not covered by any backup job: %s"
         % (int(p.get("count") or 0), p.get("names", "")),
-    "backup_failed": lambda p: "%s on node %s" % (p.get("vmid", ""), p.get("node", "")),
+    "backup_failed": lambda p: "Backup of %s failed" % p.get("vmid", ""),
     "disk_temp": lambda p: "%s at %d°C" % (p.get("dev", ""), int(p.get("temp") or 0)),
     "disk_health": lambda p: "%s reports %s" % (p.get("dev", ""), p.get("health", "")),
-    "sub_due_expired": lambda p: "%s subscription has expired" % p.get("node", ""),
-    "sub_due_soon": lambda p: "%s subscription expires in %d days" % (
-        p.get("node", ""), int(p.get("days") or 0)),
-    "auth_failed": lambda p: "%s: the token is invalid or expired; polling has stopped."
-        % p.get("node", ""),
+    "sub_due_expired": lambda p: "Subscription has expired",
+    "sub_due_soon": lambda p: "Subscription expires in %d days" % int(p.get("days") or 0),
+    "auth_failed": lambda p: "The token is invalid or expired; polling has stopped.",
     "update_available": lambda p: "Installed %s, latest %s." % (
         p.get("current", ""), p.get("latest", "")),
-    "guest_stopped": lambda p: "Guest %s (VMID %s) on node %s is stopped." % (
-        p.get("name", ""), p.get("vmid", ""), p.get("node", "")),
+    "guest_stopped": lambda p: "Guest %s (VMID %s) is stopped." % (
+        p.get("name", ""), p.get("vmid", "")),
 }
+
+
+#: 中文正文也按 (key, params) 重新拼，而不是直接用 collector 的 detail。
+#:
+#: 两个原因：
+#: 1. detail 里带着节点名（「pve9 不在线」），而推送正文第一行已经是
+#:    「服务器：pve9」—— 同一条消息里出现两遍，手机通知只有两三行可见，
+#:    重复的那几个字正好把真正的信息挤下去。
+#: 2. detail 里数字与中文单位之间带空格（「3 台」「1 分钟」），中文读起来
+#:    不该有那个空格。
+DETAIL_ZH = {
+    "perm": lambda p: "部分数据无法读取，请确认 PVEAuditor 授在 / 并勾选「继承」",
+    "node_offline": lambda p: "节点不在线",
+    "no_quorum": lambda p: "集群失去仲裁，写操作会被拒绝",
+    "storage_high": lambda p: "%s 已用 %.0f%%" % (
+        p.get("storage", ""), float(p.get("pct") or 0)),
+    "load_high": lambda p: "1分钟负载 %s（%d核）" % (
+        p.get("load", ""), int(p.get("cores") or 0)),
+    "mem_high": lambda p: "内存已用 %.0f%%" % float(p.get("pct") or 0),
+    "backup_missing": lambda p: "%d台未被任何备份任务覆盖：%s"
+        % (int(p.get("count") or 0), p.get("names", "")),
+    "backup_failed": lambda p: "%s 备份失败" % p.get("vmid", ""),
+    "disk_temp": lambda p: "%s 达 %d°C" % (p.get("dev", ""), int(p.get("temp") or 0)),
+    "disk_health": lambda p: "%s 报告 %s" % (p.get("dev", ""), p.get("health", "")),
+    "sub_due_expired": lambda p: "订阅已过期",
+    "sub_due_soon": lambda p: "%d天后到期" % int(p.get("days") or 0),
+    "auth_failed": lambda p: "Token 无效或已过期，面板已停止轮询。",
+    "guest_stopped": lambda p: "虚拟机 %s（VMID %s）已停机。" % (
+        p.get("name", ""), p.get("vmid", "")),
+}
+
+
+def detail_zh(key, params, fallback=""):
+    """按事件 key 与参数拼一句中文；没有对应模板时用 fallback。"""
+    fn = DETAIL_ZH.get(str(key or ""))
+    if fn is None:
+        return str(fallback or "")
+    try:
+        return fn(params if isinstance(params, dict) else {})
+    except (TypeError, ValueError):
+        return str(fallback or "")
 
 
 def detail_en(key, params, fallback=""):
@@ -433,7 +476,7 @@ class Notifier:
                 head = HEADLINE["auth_failed"]
                 title, body = alert_message(
                     head[0], head[1], label,
-                    "%s Token 无效或已过期，面板已停止轮询。" % label,
+                    detail_zh("auth_failed", {"node": label}),
                     detail_en("auth_failed", {"node": label}),
                     lang, stamp)
                 self.push("auth_failed", title, body)
@@ -456,7 +499,10 @@ class Notifier:
             if key == "sub_due":
                 days = int(params.get("days") or 0)
                 detail_key = "sub_due_expired" if days <= 0 else "sub_due_soon"
-            zh_detail = alert.get("detail") or ""
+            # 中文与英文都按 (key, params) 重新拼：collector 的 detail 里带着
+            # 节点名，而正文第一行「服务器：」已经写过了；数字与中文单位之间
+            # 也不该有空格。detail 只在没有模板时兜底。
+            zh_detail = detail_zh(detail_key, params, alert.get("detail") or "")
             en_detail = detail_en(detail_key, params, zh_detail)
             title, body = alert_message(
                 zh_head, en_head, label, zh_detail, en_detail, lang, stamp)
@@ -565,10 +611,9 @@ class Notifier:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         head = HEADLINE["guest_stopped"]
         params = {"node": node, "vmid": vmid, "name": name}
-        guest = str(name or vmid)
         title, body = alert_message(
             head[0], head[1], label,
-            "虚拟机 %s（VMID %s）在节点 %s 上已停机。" % (guest, vmid, node),
+            detail_zh("guest_stopped", params),
             detail_en("guest_stopped", params), lang, stamp)
         self.push("guest_stopped", title, body)
         return True

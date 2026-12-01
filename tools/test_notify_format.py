@@ -32,22 +32,48 @@ check('共 11 种', len(keys) == 11, keys)
 for need in ('wecom_app', 'feishu'):
     check('含 %s' % need, need in keys)
 
-print('2) 英文正文是真英文（不再复制中文）')
+print('2) 英文正文是真英文，且不带节点名（正文首行已有 Server:）')
 cases = [
-    ('node_offline', {'node': 'pve9'}, 'pve9 is offline'),
-    ('storage_high', {'node': 'pve9', 'storage': 'local', 'pct': 87}, 'pve9/local is 87% full'),
-    ('load_high', {'node': 'pve9', 'load': '12.4', 'cores': 8}, 'pve9 1-minute load 12.4 (8 cores)'),
-    ('mem_high', {'node': 'pve9', 'pct': 94}, 'pve9 is 94% used'),
+    ('node_offline', {'node': 'pve9'}, 'Node is offline'),
+    ('storage_high', {'node': 'pve9', 'storage': 'local', 'pct': 87}, 'local is 87% full'),
+    ('load_high', {'node': 'pve9', 'load': '12.4', 'cores': 8},
+     '1-minute load 12.4 across 8 cores'),
+    ('mem_high', {'node': 'pve9', 'pct': 94}, 'Memory is 94% used'),
     ('disk_temp', {'dev': '/dev/sda', 'temp': 62}, '/dev/sda at 62°C'),
     ('disk_health', {'dev': '/dev/sdb', 'health': 'FAILED'}, '/dev/sdb reports FAILED'),
     ('backup_missing', {'count': 3, 'names': 'a, b, c'}, '3 guest(s) not covered'),
-    ('backup_failed', {'vmid': 'qemu/100', 'node': 'pve9'}, 'qemu/100 on node pve9'),
+    ('backup_failed', {'vmid': 'qemu/100', 'node': 'pve9'}, 'Backup of qemu/100 failed'),
 ]
 for key, params, expect in cases:
     out = notifier.detail_en(key, params)
     check('%-16s → %s' % (key, out[:44]), expect in out, out)
     check('%-16s 无中文字符' % key,
           not any('\u4e00' <= c <= '\u9fff' for c in out), out)
+    # 正文首行已经是「Server: xxx」，内容里再出现节点名就是重复
+    check('%-16s 不含节点名' % key, 'pve9' not in out, out)
+
+print('2b) 中文正文同样不带节点名，且数字与中文量词之间不留空格')
+zh_cases = [
+    ('node_offline', {'node': 'pve9'}, '节点不在线'),
+    ('storage_high', {'node': 'pve9', 'storage': 'local-lvm', 'pct': 87},
+     'local-lvm 已用 87%'),
+    ('load_high', {'node': 'pve9', 'load': '12.4', 'cores': 8}, '1分钟负载 12.4（8核）'),
+    ('mem_high', {'node': 'pve9', 'pct': 94}, '内存已用 94%'),
+    ('backup_missing', {'count': 3, 'names': 'a, b, c'}, '3台未被任何备份任务覆盖'),
+    ('sub_due_soon', {'node': 'pve9', 'days': 12}, '12天后到期'),
+]
+import re as _re
+UNIT_SPACE = _re.compile(r'\d\s+(台|分钟|小时|天|核|个|秒|周|月|年|次|条)')
+for key, params, expect in zh_cases:
+    out = notifier.detail_zh(key, params)
+    check('%-16s → %s' % (key, out[:40]), expect in out, out)
+    check('%-16s 不含节点名' % key, 'pve9' not in out, out)
+    m = UNIT_SPACE.search(out)
+    check('%-16s 数字后无空格' % key, m is None, (m.group(0) if m else '') + ' | ' + out)
+
+print('2c) detail_zh 参数缺失时回落到 fallback')
+check('未知 key 用 fallback', notifier.detail_zh('nope', {}, '原文') == '原文')
+check('params 为 None 不崩', isinstance(notifier.detail_zh('node_offline', None), str))
 
 print('3) 订阅到期分「即将到期」与「已过期」两句英文')
 soon = notifier.detail_en('sub_due_soon', {'node': 'pve9', 'days': 12})

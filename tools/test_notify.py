@@ -823,7 +823,10 @@ def unit_notifier_bilingual(rep):
     if mock_en.sent:
         _ch, title, body = mock_en.sent[0]
         rep.eq("英文面板下标题是全英文", title, "PVEpanel Node offline")
-        rep.check("英文正文是真正的英文", "pve1 is offline" in body, repr(body[:160]))
+        rep.check("英文正文是真正的英文", "Node is offline" in body, repr(body[:160]))
+        # 正文首行已经写了 Server: pve1，内容里再出现节点名就是重复
+        rep.check("英文正文内容行不重复节点名",
+                  "Content: Node is offline" in body, repr(body[:160]))
         rep.check("英文正文不含中文", not any('\u4e00' <= c <= '\u9fff' for c in body),
                   repr(body[:160]))
 
