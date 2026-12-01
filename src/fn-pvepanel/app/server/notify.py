@@ -31,6 +31,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -255,7 +256,7 @@ EVENTS = {
     "update_available": {"zh": "有新版本",      "en": "Update available",     "level": "info"},
 }
 
-TITLE_PREFIX = "[PVEpanel]"
+TITLE_PREFIX = "PVEpanel"
 
 # Budget for one message, counted in UTF-8 BYTES - not characters. The
 # smallest real limit among these services is WeCom's 2048 bytes, and a Chinese
@@ -281,6 +282,11 @@ CHANNEL_LIST_KEYS = ("channels", "notify_channels")
 # --------------------------------------------------------------------------
 def _is_en(lang):
     return str(lang or "zh").strip().lower().startswith("en")
+
+
+def normalize_lang(lang):
+    """把任意写法收敛成 'zh' 或 'en'；空值按中文（面板默认语言）。"""
+    return "en" if _is_en(lang) else "zh"
 
 
 def _pick(entry, lang):
@@ -514,28 +520,33 @@ def mask(cfg):
 # callers, only tests - it described an alert's fields as a flat list, which is
 # the shape the panel stopped using.
 # --------------------------------------------------------------------------
-def format_test(name="", lang="zh"):
+def format_test(name="", lang="zh", type_label=""):
     """The canned message a test delivery carries.
 
     跟真实告警同一套规则：界面是英文就只发英文，是中文就只发中文。
-    以前这里把中英两段拼在一条里，与告警的排版不一致 —— 用户点「测试」
-    看到的样式，和真正收到告警时的样式并不是同一个。
+    标题统一叫「通知测试」，正文第一行写清是哪个渠道配置 —— 手上开着好几个
+    渠道时，光看「测试成功」分不出是哪一条通了。
+
+    英文界面下渠道名若还是中文，就换成渠道类型的英文名：英文消息里夹一行
+    中文比不写渠道名更让人困惑。
     """
-    label_cn = str(name or "").strip() or "这个"
-    label_en = str(name or "").strip() or "this"
+    label_cn = str(name or "").strip() or str(type_label or "").strip() or "未命名"
+    raw_en = str(name or "").strip()
+    fallback_en = str(type_label or "").strip() or "this channel"
+    label_en = raw_en if (raw_en and not _has_cjk(raw_en)) else fallback_en
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     if _is_en(lang):
-        title = "%s Notification test" % TITLE_PREFIX
+        title = "%s notification test" % TITLE_PREFIX
         lines = [
-            "If you can read this, the '%s' channel is configured correctly." % label_en,
-            "Node offline, storage, disk temperature and backup events arrive here.",
+            "Channel: %s" % label_en,
+            "Content: this message confirms the channel works.",
             "Time: %s" % now,
         ]
     else:
         title = "%s 通知测试" % TITLE_PREFIX
         lines = [
-            "收到这条消息说明「%s」渠道配置正确。" % label_cn,
-            "节点离线、存储告警、磁盘温度、备份失败等事件会推送到这里。",
+            "渠道：%s" % label_cn,
+            "内容：收到这条消息说明该渠道配置正确。",
             "时间：%s" % now,
         ]
     return title, "\n".join(lines)
@@ -649,6 +660,105 @@ def _compose(title, body):
         return _clip("%s\n%s" % (title, body), MAX_TEXT_BYTES)
     return _clip(title or body, MAX_TEXT_BYTES)
 
+
+# --------------------------------------------------------------------------
+# 固定排版的三类消息
+# --------------------------------------------------------------------------
+#: 更新说明留在消息里的行数与字节上限。Release 正文动辄几十行，整段塞进手机
+#: 通知会被折叠成「点击展开」，读者反而看不到重点。
+NOTES_MAX_LINES = 12
+NOTES_MAX_BYTES = 600
+
+
+def clean_notes(notes, limit_lines=NOTES_MAX_LINES, limit_bytes=NOTES_MAX_BYTES,
+                drop_heading=""):
+    """把 Release 正文收成手机上能读完的几行纯文本。
+
+    去掉 markdown 标记（#、**、反引号、列表符）与空行：这些在短信式通知里
+    不渲染，留着只会变成一堆符号。drop_heading 用来丢掉开头那行版本号 ——
+    正文上面已经写了「最新版本」，再说一遍只是占掉一行手机屏幕。
+    """
+    text = str(notes or "").replace("\r\n", "\n").replace("\r", "\n")
+    heading = str(drop_heading or "").strip()
+    variants = {heading, "v" + heading, "V" + heading} if heading else set()
+    version_like = re.compile(r"^[vV]?\d+(?:\.\d+){1,3}$")
+    out = []
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = line.replace("**", "").replace("`", "")
+        line = re.sub(r"^[-*+]\s+", "", line)
+        line = line.strip()
+        if not line:
+            continue
+        # 开头那行版本号：正文已经写了「最新版本」，再说一遍只是占掉一行
+        # 手机屏幕。发布说明的标题行有时与 tag 不完全同形（多了 v、少了补丁
+        # 位），所以既比对本条版本号，也认得「长得像版本号」的那一行。
+        if not out and (line in variants or version_like.match(line)):
+            continue
+        out.append(line)
+        if len(out) >= limit_lines:
+            out.append("…")
+            break
+    joined = "\n".join(out)
+    return _clip(joined, limit_bytes) if joined else ""
+
+
+def update_message(app, current, latest, notes, lang="zh", when=""):
+    """版本更新通知的统一排版，返回 (title, body)。
+
+    固定四行：当前版本 / 最新版本 / 时间 / 更新说明。标题里不再带版本号 ——
+    两个版本号紧挨着出现在正文里，标题再写一遍只会被手机的通知横幅截断。
+    """
+    lang = normalize_lang(lang)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    detail = clean_notes(notes, drop_heading=latest)
+    if lang == "en":
+        title = "%s has a new version" % app
+        lines = ["Current version: %s" % (current or "unknown"),
+                 "Latest version: %s" % (latest or "unknown"),
+                 "Time: %s" % when,
+                 "Release notes: %s" % (detail or "(none)")]
+    else:
+        title = "%s 有新版本" % app
+        lines = ["当前版本：%s" % (current or "未知"),
+                 "最新版本：%s" % (latest or "未知"),
+                 "时间：%s" % when,
+                 "更新说明：%s" % (detail or "（无）")]
+    return title, "\n".join(lines)
+
+
+def _has_cjk(text):
+    return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
+
+
+def test_message(app, channel_name, lang="zh", type_label="", when=""):
+    """测试通知的固定排版，返回 (title, body)。
+
+    标题统一用「通知测试」，正文写清这条消息是从哪个渠道配置发出来的 ——
+    手上开着好几个渠道时，光看「测试成功」分不出是哪一条通了。
+    """
+    lang = normalize_lang(lang)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    name = str(channel_name or "").strip()
+    label = str(type_label or "").strip()
+    if lang == "en":
+        # 英文界面下渠道名若是中文就换成渠道类型的英文名：英文消息里夹一行
+        # 中文，比不写渠道名更让人困惑。
+        shown = name if (name and not _has_cjk(name)) else (label or name or "this channel")
+        title = "%s notification test" % app
+        lines = ["Channel: %s" % shown,
+                 "Content: this message confirms the channel works.",
+                 "Time: %s" % when]
+    else:
+        shown = name or label or "未命名"
+        title = "%s 通知测试" % app
+        lines = ["渠道：%s" % shown,
+                 "内容：收到这条消息说明该渠道配置正确。",
+                 "时间：%s" % when]
+    return title, "\n".join(lines)
 
 def _dingtalk_url(url, secret):
     """Append timestamp+sign when the DingTalk bot has signing enabled.

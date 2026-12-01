@@ -495,7 +495,11 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict) or not body.get("type"):
                 return {"ok": False, "error": "找不到这个通知渠道"}
             chosen = body
-        title, text = notify_mod.format_test(chosen.get("name") or "", lang)
+        type_meta = notify_mod.CHANNEL_TYPES.get(str(chosen.get("type") or "")) or {}
+        type_label = (type_meta.get("label_en") if notify_mod._is_en(lang)
+                      else type_meta.get("label_zh")) or str(chosen.get("type") or "")
+        title, text = notify_mod.format_test(chosen.get("name") or "", lang,
+                                             type_label=str(type_label))
         ok, detail = notify_mod.send(chosen, title, text)
         # A test is a delivery like any other: it belongs in the same history, or
         # "the test worked but the alert never arrived" stays unexplainable.

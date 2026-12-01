@@ -287,8 +287,35 @@ def render(zh_title, en_title, zh_lines, en_lines, lang="zh"):
     return str(title or ""), body.strip()
 
 
-#: 所有推送标题的统一前缀，与 observe() 里用的同一个。
-PREFIX = "[PVEpanel]"
+#: 所有推送标题的统一前缀。不带方括号：手机通知横幅本来就会截断，
+#: 多一个符号就少一个字。
+PREFIX = "PVEpanel"
+
+
+def alert_message(head_zh, head_en, server, content_zh, content_en, lang="zh",
+                  when=""):
+    """一条告警的固定排版，返回 (title, body)。
+
+    标题只写「PVEpanel + 事件名」，正文固定三行：服务器 / 内容 / 时间。
+
+    为什么服务器放进正文而不是标题：管着多个集群时标题会变成
+    「PVEpanel pve9 节点离线」，手机横幅上事件名被挤掉，只看得到机器名 ——
+    恰恰是「出了什么事」先看不见。
+    """
+    lang = normalize_lang(lang)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    server = str(server or "").strip()
+    if lang == "en":
+        title = "%s %s" % (PREFIX, head_en)
+        lines = ["Server: %s" % (server or "-"),
+                 "Content: %s" % (content_en or head_en),
+                 "Time: %s" % when]
+    else:
+        title = "%s %s" % (PREFIX, head_zh)
+        lines = ["服务器：%s" % (server or "未命名"),
+                 "内容：%s" % (content_zh or head_zh),
+                 "时间：%s" % when]
+    return title, "\n".join(lines)
 
 class Notifier:
     def __init__(self, store, notify_mod, log, var_dir=None):
@@ -398,18 +425,17 @@ class Notifier:
         if not self.store.settings().get("notify_enabled"):
             return
         label = server_name or (snap.get("server") or {}).get("name") or ""
-        stamp = time.strftime("%Y-%m-%d %H:%M")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         lang = self._ui_lang()
-        when = "%s · %s" % (label, stamp) if label else stamp
 
         if snap.get("meta", {}).get("auth_failed") and self._enabled("auth_failed"):
             if self._allowed("auth_failed:%s" % label):
                 head = HEADLINE["auth_failed"]
-                title, body = render(
-                    "%s %s" % (PREFIX, head[0]), "%s %s" % (PREFIX, head[1]),
-                    [when, "%s Token 无效或已过期，面板已停止轮询。" % label],
-                    [when, detail_en("auth_failed", {"node": label})],
-                    lang)
+                title, body = alert_message(
+                    head[0], head[1], label,
+                    "%s Token 无效或已过期，面板已停止轮询。" % label,
+                    detail_en("auth_failed", {"node": label}),
+                    lang, stamp)
                 self.push("auth_failed", title, body)
 
         for alert in snap.get("alerts") or []:
@@ -432,9 +458,8 @@ class Notifier:
                 detail_key = "sub_due_expired" if days <= 0 else "sub_due_soon"
             zh_detail = alert.get("detail") or ""
             en_detail = detail_en(detail_key, params, zh_detail)
-            title, body = render(
-                "%s %s" % (PREFIX, zh_head), "%s %s" % (PREFIX, en_head),
-                [when, zh_detail], [when, en_detail], lang)
+            title, body = alert_message(
+                zh_head, en_head, label, zh_detail, en_detail, lang, stamp)
             self.push(key, title, body)
 
         # 虚拟机停机：collector 只把「停机」当成状态字段，不产生告警行，
@@ -509,16 +534,13 @@ class Notifier:
         if load_notify_state(self.var_dir).get("last_update_notified") == latest:
             return False
         lang = self._ui_lang()
-        stamp = time.strftime("%Y-%m-%d %H:%M")
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         current = str((info or {}).get("current") or "")
-        params = {"current": current, "latest": latest}
-        # 标题里带版本号：同一台机器可能连着收到几个版本的通知，
-        # 只写「有新版本」的话分不清是哪一版。
-        title, body = render(
-            "%s 有新版本 %s" % (PREFIX, latest), "%s update available: %s" % (PREFIX, latest),
-            [stamp, "当前版本 %s，最新版本 %s。" % (current or "未知", latest)],
-            [stamp, detail_en("update_available", params)],
-            lang)
+        # 版本更新也是同一套排版：服务器/内容/时间在这里换成
+        # 当前版本/最新版本/时间/更新说明。notify 模块提供这套拼装，
+        # 测试通知用的是同一份实现，两边格式不会走偏。
+        title, body = self.notify.update_message(
+            PREFIX, current, latest, (info or {}).get("notes") or "", lang, stamp)
         sent = self.push("update_available", title, body)
         if sent:
             with NOTIFY_STATE_LOCK:
@@ -540,15 +562,13 @@ class Notifier:
         if not self._allowed("guest_stopped:%s:%s" % (label, vmid)):
             return False
         lang = self._ui_lang()
-        stamp = time.strftime("%Y-%m-%d %H:%M")
-        when = "%s · %s" % (label, stamp) if label else stamp
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         head = HEADLINE["guest_stopped"]
         params = {"node": node, "vmid": vmid, "name": name}
         guest = str(name or vmid)
-        title, body = render(
-            "%s %s" % (PREFIX, head[0]), "%s %s" % (PREFIX, head[1]),
-            [when, "虚拟机 %s（VMID %s）在节点 %s 上已停机。" % (guest, vmid, node)],
-            [when, detail_en("guest_stopped", params)],
-            lang)
+        title, body = alert_message(
+            head[0], head[1], label,
+            "虚拟机 %s（VMID %s）在节点 %s 上已停机。" % (guest, vmid, node),
+            detail_en("guest_stopped", params), lang, stamp)
         self.push("guest_stopped", title, body)
         return True

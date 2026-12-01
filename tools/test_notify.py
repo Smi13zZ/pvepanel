@@ -222,14 +222,14 @@ def e2e_bark(rep, sink):
     rep.section("Bark")
     sink.reset(200, {"code": 200, "message": "success"})
     ch = channel("bark", {"server": sink.base() + "/bark", "key": FAKE_BARK_KEY})
-    ok, detail = notify.send(ch, "[PVEpanel] 存储水位告警", "节点: pve1\n用量: 91%")
+    ok, detail = notify.send(ch, "PVEpanel 存储水位告警", "节点: pve1\n用量: 91%")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
         rep.eq("请求方法是 POST", rec["method"], "POST")
         rep.eq("设备 key 拼在路径里", rec["path"], "/bark/" + FAKE_BARK_KEY)
         body = json.loads(rec["body"])
-        rep.eq("title 原样传出", body.get("title"), "[PVEpanel] 存储水位告警")
+        rep.eq("title 原样传出", body.get("title"), "PVEpanel 存储水位告警")
         rep.check("body 是多行纯文本", "\n" in body.get("body", ""), body.get("body"))
         rep.eq("分组固定 PVEpanel", body.get("group"), "PVEpanel")
         rep.check("Content-Type 是 json", "application/json" in rec["headers"].get("content-type", ""))
@@ -250,7 +250,7 @@ def e2e_serverchan(rep, sink):
     rep.section("Server 酱")
     sink.reset(200, {"code": 0, "message": ""})
     ch = channel("serverchan", {"sendkey": FAKE_SENDKEY})
-    ok, detail = notify.send(ch, "[PVEpanel] 节点离线", "节点: pve2\n状态: 不在线")
+    ok, detail = notify.send(ch, "PVEpanel 节点离线", "节点: pve2\n状态: 不在线")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -259,7 +259,7 @@ def e2e_serverchan(rep, sink):
                   "application/x-www-form-urlencoded" in rec["headers"].get("content-type", ""),
                   rec["headers"].get("content-type"))
         form = urllib.parse.parse_qs(rec["body"])
-        rep.eq("title 字段", form.get("title", [""])[0], "[PVEpanel] 节点离线")
+        rep.eq("title 字段", form.get("title", [""])[0], "PVEpanel 节点离线")
         rep.check("desp 是多行正文", "\n" in form.get("desp", [""])[0], form.get("desp"))
     rep.check("code=0 判成功", ok is True, detail)
 
@@ -272,7 +272,7 @@ def e2e_pushplus(rep, sink):
     rep.section("PushPlus")
     sink.reset(200, {"code": 200, "msg": "ok"})
     ch = channel("pushplus", {"token": FAKE_PUSHPLUS_TOKEN})
-    ok, detail = notify.send(ch, "[PVEpanel] 磁盘温度告警", "设备: /dev/sda\n温度: 58°C")
+    ok, detail = notify.send(ch, "PVEpanel 磁盘温度告警", "设备: /dev/sda\n温度: 58°C")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -294,7 +294,7 @@ def e2e_wxpusher(rep, sink):
     ch = channel("wxpusher", {"app_token": FAKE_WXPUSHER_TOKEN,
                               "uids": FAKE_WXPUSHER_UID + ", UID_FAKE0002",
                               "topics": FAKE_WXPUSHER_TOPIC + ",abc"})
-    ok, detail = notify.send(ch, "[PVEpanel] 备份任务失败", "任务: vzdump-101\n状态: ERROR")
+    ok, detail = notify.send(ch, "PVEpanel 备份任务失败", "任务: vzdump-101\n状态: ERROR")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -303,9 +303,9 @@ def e2e_wxpusher(rep, sink):
         rep.eq("appToken", body.get("appToken"), FAKE_WXPUSHER_TOKEN)
         rep.eq("uids 按逗号拆开并去空格", body.get("uids"), [FAKE_WXPUSHER_UID, "UID_FAKE0002"])
         rep.eq("topics 只收数字并转 int", body.get("topicIds"), [int(FAKE_WXPUSHER_TOPIC)])
-        rep.eq("summary 截到 99 字符内", len(body.get("summary") or ""), len("[PVEpanel] 备份任务失败"))
+        rep.eq("summary 截到 99 字符内", len(body.get("summary") or ""), len("PVEpanel 备份任务失败"))
         rep.check("标题并进正文（这个渠道没有独立标题）",
-                  body.get("content", "").startswith("[PVEpanel] 备份任务失败"),
+                  body.get("content", "").startswith("PVEpanel 备份任务失败"),
                   body.get("content", "")[:40])
     rep.check("code=1000 判成功", ok is True, detail)
 
@@ -319,7 +319,7 @@ def e2e_telegram(rep, sink):
     sink.reset(200, {"ok": True, "result": {"message_id": 1}})
     ch = channel("telegram", {"bot_token": FAKE_TG_TOKEN, "chat_id": FAKE_TG_CHAT,
                               "api_base": sink.base() + "/telegram"})
-    ok, detail = notify.send(ch, "[PVEpanel] 内存吃紧", "节点: pve1\n内存: 93%")
+    ok, detail = notify.send(ch, "PVEpanel 内存吃紧", "节点: pve1\n内存: 93%")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -327,7 +327,7 @@ def e2e_telegram(rep, sink):
         body = json.loads(rec["body"])
         rep.eq("chat_id 原样传字符串", body.get("chat_id"), FAKE_TG_CHAT)
         rep.check("标题与正文用换行拼成一条",
-                  body.get("text", "").startswith("[PVEpanel] 内存吃紧\n节点: pve1"),
+                  body.get("text", "").startswith("PVEpanel 内存吃紧\n节点: pve1"),
                   body.get("text"))
         rep.check("关掉链接预览", body.get("disable_web_page_preview") is True)
     rep.check("ok=true 判成功", ok is True, detail)
@@ -347,7 +347,7 @@ def e2e_wecom(rep, sink):
     rep.section("企业微信机器人")
     sink.reset(200, {"errcode": 0, "errmsg": "ok"})
     ch = channel("wecom", {"key": FAKE_WECOM_KEY})
-    ok, detail = notify.send(ch, "[PVEpanel] 节点离线", "节点: pve3\n状态: 不在线")
+    ok, detail = notify.send(ch, "PVEpanel 节点离线", "节点: pve3\n状态: 不在线")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -356,7 +356,7 @@ def e2e_wecom(rep, sink):
         body = json.loads(rec["body"])
         rep.eq("msgtype 是 text", body.get("msgtype"), "text")
         rep.eq("标题并进 content",
-               body.get("text", {}).get("content"), "[PVEpanel] 节点离线\n节点: pve3\n状态: 不在线")
+               body.get("text", {}).get("content"), "PVEpanel 节点离线\n节点: pve3\n状态: 不在线")
     rep.check("errcode=0 判成功", ok is True, detail)
 
     sink.reset(200, {"errcode": 93000, "errmsg": "invalid webhook url"})
@@ -371,7 +371,7 @@ def e2e_dingtalk(rep, sink):
     ch = channel("dingtalk", {"url": sink.base() + "/dingtalk/robot/send?access_token=FAKEtoken",
                               "secret": FAKE_DINGTALK_SECRET})
     before_ms = int(time.time() * 1000)
-    ok, detail = notify.send(ch, "[PVEpanel] 存储水位告警", "存储: local-lvm\n用量: 96%")
+    ok, detail = notify.send(ch, "PVEpanel 存储水位告警", "存储: local-lvm\n用量: 96%")
     after_ms = int(time.time() * 1000)
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
@@ -399,7 +399,7 @@ def e2e_dingtalk(rep, sink):
             rep.eq("解码后正是独立计算的签名", urllib.parse.unquote(raw_sign), expect)
         body = json.loads(rec["body"])
         rep.eq("msgtype 是 text", body.get("msgtype"), "text")
-        rep.check("标题并进 content", body.get("text", {}).get("content", "").startswith("[PVEpanel]"))
+        rep.check("标题并进 content", body.get("text", {}).get("content", "").startswith("PVEpanel"))
     rep.check("errcode=0 判成功", ok is True, detail)
 
     # 未开加签：不能凭空塞 timestamp/sign，否则钉钉报 400
@@ -420,14 +420,14 @@ def e2e_slack(rep, sink):
     rep.section("Slack")
     sink.reset(200, "ok", "text/plain")
     ch = channel("slack", {"url": sink.base() + FAKE_SLACK_PATH})
-    ok, detail = notify.send(ch, "[PVEpanel] 订阅到期", "节点: pve1\n剩余: 12 天")
+    ok, detail = notify.send(ch, "PVEpanel 订阅到期", "节点: pve1\n剩余: 12 天")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
         rep.eq("路径", rec["path"], FAKE_SLACK_PATH)
         body = json.loads(rec["body"])
         rep.eq("标题用 mrkdwn 加粗后并进 text",
-               body.get("text"), "*[PVEpanel] 订阅到期*\n节点: pve1\n剩余: 12 天")
+               body.get("text"), "*PVEpanel 订阅到期*\n节点: pve1\n剩余: 12 天")
     rep.check("纯文本 ok 判成功", ok is True, detail)
 
     sink.reset(500, "channel_not_found", "text/plain")
@@ -442,7 +442,7 @@ def e2e_webhook(rep, sink):
         "url": sink.base() + "/custom/hook",
         "headers": "X-Token: " + FAKE_WEBHOOK_HEADER + "\nX-Empty:\n# comment line",
     })
-    ok, detail = notify.send(ch, "[PVEpanel] 有新版本", "当前: 26.11.0\n最新: 26.11.1")
+    ok, detail = notify.send(ch, "PVEpanel 有新版本", "当前: 26.11.0\n最新: 26.11.1")
     rec = sink.only()
     rep.check("请求已到达 sink", rec is not None, sink.count())
     if rec:
@@ -454,7 +454,7 @@ def e2e_webhook(rep, sink):
         rep.eq("空值头保留为空字符串（不禁用，交给服务端判断）",
                rec["headers"].get("x-empty"), "")
         body = json.loads(rec["body"])
-        rep.eq("title 独立字段", body.get("title"), "[PVEpanel] 有新版本")
+        rep.eq("title 独立字段", body.get("title"), "PVEpanel 有新版本")
         rep.eq("content 是正文", body.get("content"), "当前: 26.11.0\n最新: 26.11.1")
         rep.eq("source 标识本产品", body.get("source"), "PVEpanel")
     rep.check("200 判成功", ok is True, detail)
@@ -493,7 +493,7 @@ def e2e_edges(rep, sink):
     if rec:
         content = json.loads(rec["body"]).get("text", {}).get("content", "")
         rep.check("测试文案带渠道名", "运维群" in content, content)
-        rep.check("测试标题带产品前缀", content.startswith("[PVEpanel] 通知测试"),
+        rep.check("测试标题带产品前缀", content.startswith("PVEpanel 通知测试"),
                   content[:30])
 
     # 坏渠道不影响其它渠道：这一轮由调用方逐个 send，任何一条失败都不能中断。
@@ -504,7 +504,7 @@ def e2e_edges(rep, sink):
                channel("dingtalk", {"url": sink.base() + "/dingtalk/bot",
                                     "secret": ""}, cid="b"),
                channel("bark", {"key": ""}, cid="c")):
-        results.append((ch["id"],) + notify.send(ch, "[PVEpanel] 测试", "正文"))
+        results.append((ch["id"],) + notify.send(ch, "PVEpanel 测试", "正文"))
     rep.eq("三条渠道都给出了结果", [r[0] for r in results], ["a", "b", "c"])
     rep.check("第一个成功", results[0][1] is True, results[0])
     rep.check("第二个失败但没中断", results[1][1] is False, results[1])
@@ -590,7 +590,7 @@ def unit_length(rep, sink):
     sink.reset(200, {"errcode": 0, "errmsg": "ok"})
     big = "\n".join("guest-%03d: 未被任何备份任务覆盖" % i for i in range(300))
     rep.check("构造的正文确实超长", len(big) > 4000, len(big))
-    ok, detail = notify.send(channel("wecom", {"key": FAKE_WECOM_KEY}), "[PVEpanel] 虚拟机无备份", big)
+    ok, detail = notify.send(channel("wecom", {"key": FAKE_WECOM_KEY}), "PVEpanel 虚拟机无备份", big)
     rec = sink.only()
     rep.check("超长正文仍然发送成功", ok is True, detail)
     if rec:
@@ -600,11 +600,11 @@ def unit_length(rep, sink):
                   len(content.encode("utf-8")) <= 2048, len(content.encode("utf-8")))
         rep.check("截断没有切坏多字节字符", "�" not in content, repr(content[-10:]))
         rep.check("截断处有说明而不是静默丢字", "已截断" in content, content[-40:])
-        rep.check("标题保留在开头", content.startswith("[PVEpanel] 虚拟机无备份"), content[:40])
+        rep.check("标题保留在开头", content.startswith("PVEpanel 虚拟机无备份"), content[:40])
 
     sink.reset(200, {"code": 200})
     ok, detail = notify.send(channel("bark", {"key": FAKE_BARK_KEY, "server": sink.base() + "/bark"}),
-                             "[PVEpanel] " + "很长的标题" * 40, "正文")
+                             "PVEpanel " + "很长的标题" * 40, "正文")
     rec = sink.only()
     rep.check("超长标题也被截断", ok is True and rec is not None, detail)
     if rec:
@@ -756,15 +756,15 @@ def unit_meta(rep):
 def unit_format(rep):
     rep.section("format_test：测试通知的预置文案")
     t, b = notify.format_test("运维群")
-    rep.check("测试标题", t.startswith("[PVEpanel]"), t)
+    rep.check("测试标题", t.startswith("PVEpanel"), t)
     rep.check("测试正文点名渠道", "运维群" in b, b)
     # 一条消息只带一种语言：界面是中文就只发中文。收件人只读一种语言，
     # 两种语言拼在一起等于每条消息里有一半是噪音。
-    rep.eq("测试标题只有中文", t, "[PVEpanel] 通知测试")
+    rep.eq("测试标题只有中文", t, "PVEpanel 通知测试")
     rep.check("测试正文不含英文段", "channel is configured correctly" not in b, b)
     rep.check("测试正文没有双语分隔的空行", "\n\n" not in b, repr(b[:120]))
     t_en, b_en = notify.format_test("ops", lang="en")
-    rep.eq("英文面板下标题是全英文", t_en, "[PVEpanel] Notification test")
+    rep.eq("英文面板下标题是全英文", t_en, "PVEpanel notification test")
     rep.check("英文面板下正文不含中文", "渠道配置正确" not in b_en, b_en)
 
 
@@ -805,7 +805,7 @@ def unit_notifier_bilingual(rep):
     rep.check("离线告警推送了一条", len(mock.sent) == 1, mock.sent)
     if mock.sent:
         _ch, title, body = mock.sent[0]
-        rep.eq("中文面板下标题只有中文", title, "[PVEpanel] 节点离线")
+        rep.eq("中文面板下标题只有中文", title, "PVEpanel 节点离线")
         rep.check("中文面板下正文不含英文", "is offline" not in body, repr(body[:120]))
         rep.check("正文没有双语空行", "\n\n" not in body, repr(body[:120]))
 
@@ -822,7 +822,7 @@ def unit_notifier_bilingual(rep):
     rep.check("英文面板下推送了一条", len(mock_en.sent) == 1, mock_en.sent)
     if mock_en.sent:
         _ch, title, body = mock_en.sent[0]
-        rep.eq("英文面板下标题是全英文", title, "[PVEpanel] Node offline")
+        rep.eq("英文面板下标题是全英文", title, "PVEpanel Node offline")
         rep.check("英文正文是真正的英文", "pve1 is offline" in body, repr(body[:160]))
         rep.check("英文正文不含中文", not any('\u4e00' <= c <= '\u9fff' for c in body),
                   repr(body[:160]))
@@ -835,7 +835,7 @@ def unit_notifier_bilingual(rep):
     rep.check("Token 失效也推送了", len(mock.sent) == 1, mock.sent)
     if mock.sent:
         _ch, title, body = mock.sent[0]
-        rep.eq("Token 失效标题只有中文", title, "[PVEpanel] Token 失效")
+        rep.eq("Token 失效标题只有中文", title, "PVEpanel Token 失效")
         rep.check("Token 失效中文正文", "面板已停止轮询" in body, body)
         rep.check("中文版不含英文", "polling has stopped" not in body, body)
 

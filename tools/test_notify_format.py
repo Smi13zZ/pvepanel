@@ -7,6 +7,7 @@
   3. 消息按界面语言只发一种
 """
 import os
+import re
 import sys
 
 REPO = r'D:\Workspace\DSH\pve-panel\src\fn-pvepanel'
@@ -74,22 +75,75 @@ check('英文版无中文', '节点' not in b_en)
 check('normalize_lang', notifier.normalize_lang('EN-us') == 'en'
       and notifier.normalize_lang('') == 'zh')
 
-print('6) 测试通知按语言只发一种（以前是中英拼一条）')
+print('6) 测试通知按语言只发一种，标题叫「通知测试」')
 t1, b1 = notify.format_test('钉钉', 'zh')
 check('中文标题', '通知测试' in t1 and 'Notification test' not in t1, t1)
+check('不再叫「测试通知」', '测试通知' not in t1, t1)
+check('标题不带方括号', '[' not in t1, t1)
+check('正文第一行是渠道', b1.split('\n')[0] == '渠道：钉钉', b1)
+check('正文含内容说明', '内容：' in b1, b1)
+check('正文含时间', b1.split('\n')[-1].startswith('时间：'), b1)
 check('中文正文无英文段', 'If you can read this' not in b1, b1)
+
 t2, b2 = notify.format_test('dingtalk', 'en')
-check('英文标题', 'Notification test' in t2 and '通知测试' not in t2, t2)
+check('英文标题', 'notification test' in t2.lower() and '通知测试' not in t2, t2)
 check('英文正文无中文段', '收到这条消息' not in b2, b2)
 check('没有空行分隔的两段', '\n\n' not in b1 and '\n\n' not in b2)
+
+print('6b) 英文界面下中文渠道名换成渠道类型名（不再夹中文）')
+t3, b3 = notify.format_test('手机', 'en', type_label='Bark')
+check('渠道行用类型名', b3.split('\n')[0] == 'Channel: Bark', b3)
+check('英文正文里没有中文', not re.search(r'[\u4e00-\u9fff]', b3), b3)
+t4, b4 = notify.format_test('my-phone', 'en', type_label='Bark')
+check('英文渠道名照用', b4.split('\n')[0] == 'Channel: my-phone', b4)
+t5, b5 = notify.format_test('', 'zh', type_label='钉钉机器人')
+check('没有渠道名时用类型名', b5.split('\n')[0] == '渠道：钉钉机器人', b5)
+
+print('6c) 版本更新通知的固定四行')
+notes = '## 26.12.1\n\n**修好了某件事**\n\n- 第一条说明\n- 第二条说明\n'
+t6, b6 = notify.update_message('PVEpanel', '26.11.31', '26.12.1', notes, 'zh',
+                               when='2026-12-01 09:00:00')
+check('标题不带版本号', t6 == 'PVEpanel 有新版本', t6)
+lines = b6.split('\n')
+check('当前版本行', lines[0] == '当前版本：26.11.31', lines[0])
+check('最新版本行', lines[1] == '最新版本：26.12.1', lines[1])
+check('时间行', lines[2] == '时间：2026-12-01 09:00:00', lines[2])
+check('更新说明行', lines[3].startswith('更新说明：'), lines[3])
+check('说明里的版本号标题被丢掉', b6.split('\n')[3] == '更新说明：修好了某件事',
+      repr(b6.split('\n')[3]))
+check('markdown 标记被清掉', '#' not in b6 and '**' not in b6, b6)
+check('说明内容保留', '第一条说明' in b6 and '第二条说明' in b6, b6)
+t7, b7 = notify.update_message('PVEpanel', '1', '2', '', 'zh')
+check('没有说明时写（无）', '更新说明：（无）' in b7, b7)
+
+print('6d) 告警标题只写事件名，服务器进正文')
+t8, b8 = notifier.alert_message('节点离线', 'Node offline', 'dsm',
+                                '1 分钟负载 12.4（8 核）', 'load 12.4', 'zh',
+                                '2026-12-01 09:00:00')
+check('标题 PVEpanel + 事件名', t8 == 'PVEpanel 节点离线', t8)
+check('标题不带方括号', '[' not in t8, t8)
+check('正文三行', len(b8.split('\n')) == 3, b8)
+check('服务器行', b8.split('\n')[0] == '服务器：dsm', b8)
+check('内容行', b8.split('\n')[1] == '内容：1 分钟负载 12.4（8 核）', b8)
+check('时间行', b8.split('\n')[2] == '时间：2026-12-01 09:00:00', b8)
+t9, b9 = notifier.alert_message('节点离线', 'Node offline', 'dsm', 'x', 'y', 'en')
+check('英文标题', t9 == 'PVEpanel Node offline', t9)
+check('英文正文三行', [l.split(':')[0] for l in b9.split('\n')] == ['Server', 'Content', 'Time'], b9)
 
 print('7) push_update / push_guest_stopped 真的存在且能发')
 
 
 class FakeNotify:
+    """notify 模块的替身：send 记账，排版函数照用真实实现。
+
+    版本更新的排版由 notify.update_message 提供，不把真实函数挂上来的话，
+    替身会把「拼装」这一步也替掉，测出来的正文与线上不是同一段文字。
+    """
+
     def __init__(self):
         self.sent = []
         self.ok = True
+        self.update_message = notify.update_message
 
     def send(self, ch, title, body):
         self.sent.append((title, body))
@@ -125,9 +179,12 @@ n1 = make_notifier(base)
 sent = n1.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
 check('push_update 返回 True', sent is True, sent)
 check('发出 1 条', len(n1.notify.sent) == 1, n1.notify.sent)
-check('标题含版本号', '26.12.1' in n1.notify.sent[0][0], n1.notify.sent[0][0])
-check('正文是中文', '当前版本' in n1.notify.sent[0][1], n1.notify.sent[0][1])
+check('标题不含版本号', '26.12.1' not in n1.notify.sent[0][0], n1.notify.sent[0][0])
+check('标题是「PVEpanel 有新版本」', n1.notify.sent[0][0] == 'PVEpanel 有新版本',
+      n1.notify.sent[0][0])
+check('正文是中文', '当前版本：' in n1.notify.sent[0][1], n1.notify.sent[0][1])
 check('正文无英文', 'Installed' not in n1.notify.sent[0][1])
+check('正文四行', len(n1.notify.sent[0][1].split('\n')) == 4, n1.notify.sent[0][1])
 
 n1b = make_notifier(base)
 n1b.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
@@ -137,8 +194,7 @@ en_setting = dict(base)
 en_setting["lang"] = "en"
 n2 = make_notifier(en_setting)
 n2.push_update({"has_update": True, "latest": "26.12.1", "current": "26.11.29"})
-check('英文界面发英文', 'Latest 26.12.1' in n2.notify.sent[0][1]
-      or 'Installed 26.11.29' in n2.notify.sent[0][1], n2.notify.sent[0][1])
+check('英文界面发英文', 'Latest version: 26.12.1' in n2.notify.sent[0][1], n2.notify.sent[0][1])
 check('英文版无中文', '当前版本' not in n2.notify.sent[0][1])
 
 n3 = make_notifier(base)
@@ -255,6 +311,7 @@ check('更高版本照常推',
 class DeadNotify:
     def __init__(self):
         self.sent = []
+        self.update_message = notify.update_message
 
     def send(self, ch, title, body):
         self.sent.append((title, body))
