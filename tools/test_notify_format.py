@@ -129,8 +129,8 @@ print('6c) 版本更新通知的固定四行')
 notes = '## 26.12.1\n\n**修好了某件事**\n\n- 第一条说明\n- 第二条说明\n'
 t6, b6 = notify.update_message('PVEpanel', '26.11.31', '26.12.1', notes, 'zh',
                                when='2026-12-01 09:00:00')
-# 标题只写「有新版本」：软件名在通知组/频道上已有，版本号在正文第一行就有。
-check('标题不带软件名与版本号', t6 == '有新版本' and 'PVEpanel' not in t6, t6)
+# 标题带软件名（通知列表里靠它分辨来源）；重复的是说明首行那串，已单独去掉。
+check('标题是「PVEpanel 有新版本」', t6 == 'PVEpanel 有新版本', t6)
 lines = b6.split('\n')
 check('当前版本行', lines[0] == '当前版本：26.11.31', lines[0])
 check('最新版本行', lines[1] == '最新版本：26.12.1', lines[1])
@@ -207,7 +207,7 @@ sent = n1.push_update({"has_update": True, "latest": "26.12.1", "current": "26.1
 check('push_update 返回 True', sent is True, sent)
 check('发出 1 条', len(n1.notify.sent) == 1, n1.notify.sent)
 check('标题不含版本号', '26.12.1' not in n1.notify.sent[0][0], n1.notify.sent[0][0])
-check('标题是「有新版本」', n1.notify.sent[0][0] == '有新版本',
+check('标题是「PVEpanel 有新版本」', n1.notify.sent[0][0] == 'PVEpanel 有新版本',
       n1.notify.sent[0][0])
 check('正文是中文', '当前版本：' in n1.notify.sent[0][1], n1.notify.sent[0][1])
 check('正文无英文', 'Installed' not in n1.notify.sent[0][1])
