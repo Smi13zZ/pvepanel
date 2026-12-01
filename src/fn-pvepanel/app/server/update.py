@@ -870,33 +870,35 @@ def poll_loop(get_settings, log, stop_event, initial_delay=60, interval=3600,
             cfg = get_settings()
             if not isinstance(cfg, dict):
                 cfg = {}
-            if cfg.get("update_check", True):
-                current = _current_from(cfg)
-                info = check(current, force=False,
-                             repo=cfg.get("update_repo") or DEFAULT_REPO,
-                             api_base=cfg.get("update_api_base") or "",
-                             web_base=cfg.get("update_web_base") or "",
-                             log=emit)
-                if not info.get("ok"):
-                    emit("版本检查失败（%s）：%s"
-                         % (info.get("reason") or "error", info.get("error") or ""))
-                elif info.get("has_update"):
-                    latest = info.get("latest") or ""
-                    if latest != announced:
-                        announced = latest
-                        emit("发现新版本 %s（当前 %s），来源 %s"
-                             % (latest, current or "未知", info.get("source") or "?"))
-                        if callable(notify):
-                            try:
-                                notify(info)
-                            except Exception as exc:
-                                emit("新版本通知回调失败：%r" % (exc,))
-                elif info.get("latest") and info.get("latest") != announced:
-                    # One line per distinct remote version keeps the log
-                    # honest without an hourly heartbeat for years.
-                    announced = info.get("latest")
-                    emit("版本检查：当前 %s 已是最新（远端 %s）"
-                         % (current or "未知", info.get("latest")))
+            # 自动检查固定开启：界面上已经没有这个开关了，这里再读一次
+            # update_check 就会出现「页面说每小时自动查、实际早被关掉」的
+            # 前后不一致。旧配置里的这个键不再影响行为。
+            current = _current_from(cfg)
+            info = check(current, force=False,
+                         repo=cfg.get("update_repo") or DEFAULT_REPO,
+                         api_base=cfg.get("update_api_base") or "",
+                         web_base=cfg.get("update_web_base") or "",
+                         log=emit)
+            if not info.get("ok"):
+                emit("版本检查失败（%s）：%s"
+                     % (info.get("reason") or "error", info.get("error") or ""))
+            elif info.get("has_update"):
+                latest = info.get("latest") or ""
+                if latest != announced:
+                    announced = latest
+                    emit("发现新版本 %s（当前 %s），来源 %s"
+                         % (latest, current or "未知", info.get("source") or "?"))
+                    if callable(notify):
+                        try:
+                            notify(info)
+                        except Exception as exc:
+                            emit("新版本通知回调失败：%r" % (exc,))
+            elif info.get("latest") and info.get("latest") != announced:
+                # One line per distinct remote version keeps the log
+                # honest without an hourly heartbeat for years.
+                announced = info.get("latest")
+                emit("版本检查：当前 %s 已是最新（远端 %s）"
+                     % (current or "未知", info.get("latest")))
         except Exception as exc:
             # Offline, rate limited, DNS down, disk full - the thread must
             # survive all of it. This is the only place that may swallow.

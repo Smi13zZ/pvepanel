@@ -556,7 +556,9 @@ def test_poll_loop(c):
         c.ok(boom["n"] >= 1, "notify 被调用过", boom)
         c.ok(any("新版本通知回调失败" in m for m in logs), "回调异常被记进日志", repr(logs[-4:]))
 
-        # 关闭开关后不再查询
+        # 自动检查固定开启：更新页已经没有开关了，旧配置里残留的
+        # update_check=False 不能让后台停止查询 —— 否则页面写着「每小时自查」，
+        # 实际一次都没查。这里断言「键存在但为 False 时仍然查」。
         s.set("new_api")
         update.reset()
         stop2 = threading.Event()
@@ -568,7 +570,7 @@ def test_poll_loop(c):
         stop2.wait(0.3)
         stop2.set()
         t2.join(3)
-        c.eq(s.hits(), 0, "update_check=False 时一个请求都不发")
+        c.ok(s.hits() > 0, "update_check=False 时仍然照常检查（开关已移除）", s.hits())
 
         # 版本来源：settings 没带版本时退回 PVEPANEL_VERSION 环境变量
         c.eq(update._current_from({}), "", "settings 与环境都没有版本时为空")

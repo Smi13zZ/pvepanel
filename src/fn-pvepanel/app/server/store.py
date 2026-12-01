@@ -56,6 +56,8 @@ DEFAULTS = {
     },
     "load_warn": 0.85,
     "mem_warn": 90,
+    # 自动检查固定开启：界面不再提供开关，设置项保留只为兼容旧配置里
+    # 被显式关掉过的那份（升级后照旧按用户原意跑，不会突然改行为）。
     "update_check": True,
     # Overridable so the three-layer release lookup can be pointed at a mirror
     # or at a test double; empty means "use the built-in defaults".

@@ -618,8 +618,11 @@
           const r = await API.bootstrap(force, this.activeId, this.timeframe);
           this.appVersion = r.app.version;
           this.settings = Object.assign(this.settings, r.settings || {});
-          // 代理输入框跟着已保存的值走：换浏览器打开也能看到当前生效的地址。
+          // 代理与 Token 输入框都跟着已保存的值走：换浏览器打开也能看到当前
+          // 生效的地址、以及 Token 到底存没存上。只回填代理会让 Token 框永远
+          // 是空的，用户以为没保存成功，只能反复重填。
           this.updateProxy = (r.settings && r.settings.update_proxy) || "";
+          this.updateToken = (r.settings && r.settings.update_token) || "";
           this.servers = r.servers || [];
           this.activeId = (r.settings && r.settings.active) || (this.servers[0] && this.servers[0].id) || "";
           if (r.notify) this.notify = r.notify;

@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>PVEpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.7">
+<link rel="stylesheet" href="./style.css?v=26.12.8">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -827,12 +827,9 @@
               <div class="v">{{ updateInfo.checked_at ? FMT.fmtDate(updateInfo.checked_at) : t('update.neverChecked') }}</div>
               <div class="k">{{ t('update.publishedAt') }}</div>
               <div class="v">{{ updateInfo.published_at ? updateInfo.published_at.slice(0, 10) : '—' }}</div>
-              <div class="k">{{ t('update.autoCheckLabel') }}</div>
-              <div class="v">
-                <label class="switch"><input type="checkbox" v-model="settings.update_check"
-                       @change="saveSettings({ update_check: settings.update_check }, true)"><span></span></label>
-              </div>
             </div>
+            <!-- 自动检查一条：原先这里是一个开关加一句说明。开关去掉后
+                 行为固定为「一直开」，用一句话把节奏讲清楚就够。 -->
             <div class="hint" style="margin-top:12px">{{ t('update.autoCheck') }}</div>
             <div class="proxybox">
               <div class="proxyhead">{{ t('update.proxyTitle') }}</div>
@@ -856,6 +853,7 @@
                 <button class="btn sm" type="button" v-if="updateToken" @click="clearUpdateToken">{{ t('update.tokenClear') }}</button>
               </div>
               <div class="hint">{{ t('update.tokenHint') }}</div>
+              <div class="hint">{{ t('update.tokenHowto') }}</div>
               <div class="hint" v-if="quotaText">{{ quotaText }}</div>
             </div>
           </div>
@@ -1161,8 +1159,8 @@
     <div class="modal-head">{{ confirmState.title }}</div>
     <div class="modal-body"><p style="margin:0">{{ confirmState.body }}</p></div>
     <div class="modal-foot">
-      <button class="btn" @click="confirmState = null">{{ t('common.cancel') }}</button>
       <div class="spacer"></div>
+      <button class="btn" @click="confirmState = null">{{ t('common.cancel') }}</button>
       <button class="btn" :class="confirmState.danger ? 'danger' : 'primary'" @click="confirmState.ok">{{ confirmState.okText || t('common.confirm') }}</button>
     </div>
   </div>
@@ -1224,11 +1222,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.7"></script>
-<script src="./js/util.js?v=26.12.7"></script>
-<script src="./js/charts.js?v=26.12.7"></script>
-<script src="./js/api.js?v=26.12.7"></script>
-<script src="./js/md.js?v=26.12.7"></script>
-<script src="./js/app.js?v=26.12.7"></script>
+<script src="./js/i18n.js?v=26.12.8"></script>
+<script src="./js/util.js?v=26.12.8"></script>
+<script src="./js/charts.js?v=26.12.8"></script>
+<script src="./js/api.js?v=26.12.8"></script>
+<script src="./js/md.js?v=26.12.8"></script>
+<script src="./js/app.js?v=26.12.8"></script>
 </body>
 </html>
