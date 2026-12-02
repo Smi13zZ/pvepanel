@@ -250,10 +250,17 @@
       /* 配额那一行：后端从 x-ratelimit-* 抓到 quota，写清是匿名还是带 token */
       quotaText() {
         const q = (this.updateInfo && this.updateInfo.quota) || {};
-        if (q.limit === undefined) return "";
+        /* 没拿到额度数字时也不能整行消失：这一行是「token 有没有生效」的
+           唯一线索，消失会让人以为功能没了。 */
+        if (q.limit === undefined && q.remaining === undefined) {
+          if (q.authenticated === undefined) return "";
+          return this.t("update.quotaUnknown", {
+            mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
+          });
+        }
         return this.t("update.quotaLine", {
           remaining: q.remaining === undefined ? "—" : q.remaining,
-          limit: q.limit,
+          limit: q.limit === undefined ? "—" : q.limit,
           mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
         });
       },
