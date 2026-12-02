@@ -239,7 +239,6 @@ _REASON_CODE = {
     "network": "netDns",
 }
 
-
 def _code(exc):
     """The code a raising layer already decided on, if it did."""
     return getattr(exc, "code", "") or ""
@@ -477,6 +476,11 @@ def _http_get(url, timeout, accept=None):
         # 界面上「接口额度」那一整行直接消失 —— 看起来像功能没了。
         _remember_rate(getattr(exc, "headers", None), authed)
         code = int(getattr(exc, "code", 0) or 0)
+        # 401 = token 无效/过期。要当成「限流那一类」处理（走降级、给出可操作
+        # 的提示），否则会落进通用分支，界面只剩「接口返回了错误状态码」。
+        if code == 401:
+            raise CheckError("rate_limited",
+                             "HTTP 401（GitHub Token 无效或已过期）", code="gh401")
         if code in (403, 429):
             # 403 means two different things; say which one applies.
             if _UPDATE_TOKEN:
