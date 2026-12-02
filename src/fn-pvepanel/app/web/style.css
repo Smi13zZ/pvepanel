@@ -358,6 +358,12 @@ input[type="number"] { -moz-appearance: textfield; }
   background: var(--muted); border-radius: var(--radius);
   overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
 }
+/* 卡片正下方紧着一条非卡片元素（工作条 / 分隔线 / 说明）时不能贴死：
+   整页的竖向间距只由 `.card + .card` 提供，而这种「卡片 → 非卡片」的组合
+   没有那条规则，两者会直接贴边。设置页在没有服务器时就是
+   「全局空态卡片 → 设置工作条」，实测上下两条边线重合、间距为 0。
+   这里补一份通用的上边距，别再靠每个调用点各写一句。 */
+.card + .workbar { margin-top: var(--gap); }
 .workbar::-webkit-scrollbar { display: none; }
 .workbar button {
   position: relative; flex: 0 0 auto;
