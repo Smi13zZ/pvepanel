@@ -1343,10 +1343,12 @@
       reloadWhenBack(attempt) {
         const self = this;
         const n = Number(attempt) || 0;
-        API.updateStatus().then(function () {
+        /* 3 秒上限：面板还在重启时连接可能一直挂着不返回，没有上限就永远
+           走不到 catch，退避重试和「立即重新加载」都出不来。 */
+        API.updateStatus({ timeout: 3000 }).then(function () {
           try { location.reload(); } catch (e) { /* ignore */ }
         }).catch(function () {
-          if (n >= 10) self.updateReloadReady = true;
+          if (n >= 4) self.updateReloadReady = true;
           if (n >= 100) { try { location.reload(); } catch (e) { /* ignore */ } return; }
           setTimeout(function () { self.reloadWhenBack(n + 1); }, 800);
         });
