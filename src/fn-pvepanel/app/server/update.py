@@ -363,14 +363,48 @@ _UPDATE_TOKEN = ""
 _RATE = {}
 
 
+#: GitHub 的 token 只有这几种前缀。匿名请求被误填成代理地址之类的东西时，
+#: 请求会带着一个必然 401 的 Authorization 头，而额度是记不到的 —— 界面
+#: 上只剩「暂时读不到」。在这里挡下来，保存当场就报错，用户能立刻改。
+_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+
+
+class TokenFormatError(ValueError):
+    """填进来的内容不像一个 GitHub token。"""
+
+    def __init__(self, value):
+        self.value = value
+        super().__init__("tokenInvalid")
+
+
+def looks_like_token(text):
+    """长度与前缀都像才放行。
+
+    不能只查前缀：`ghp_` 后面跟一两个字符也是错的，那种请求同样 401，
+    白白多一轮排查。GitHub 的 token 最短也有 40 字符量级。
+    """
+    text = str(text or "").strip()
+    if not text:
+        return True                       # 空串＝回到匿名，合法
+    if len(text) < 20:
+        return False
+    return text.startswith(_TOKEN_PREFIXES)
+
+
 def set_token(token):
     """Injected at startup; an empty string goes back to anonymous.
 
     换 token 后把上一条额度记录清掉：那条是上一次请求（多半是匿名的）返回的，
     留着会让界面在拿到新额度之前继续显示旧的 60/小时。
+
+    格式不像 GitHub token 时抛 TokenFormatError，调用方据此拒绝保存：
+    存进去只会让每次检查都 401，问题被推迟到「额度怎么读不到」才暴露。
     """
     global _UPDATE_TOKEN
-    _UPDATE_TOKEN = str(token or "").strip()
+    text = str(token or "").strip()
+    if not looks_like_token(text):
+        raise TokenFormatError(text)
+    _UPDATE_TOKEN = text
     _RATE.pop("limit", None)
     _RATE.pop("remaining", None)
     _RATE.pop("reset", None)
@@ -422,6 +456,7 @@ def _remember_rate(headers, authenticated=None):
             _RATE["reset"] = int(reset)
         if authenticated is not None:
             _RATE["authenticated"] = bool(authenticated)
+        _RATE.pop("auth_invalid", None)
     except (TypeError, ValueError):
         pass
 
@@ -479,6 +514,10 @@ def _http_get(url, timeout, accept=None):
         # 401 = token 无效/过期。要当成「限流那一类」处理（走降级、给出可操作
         # 的提示），否则会落进通用分支，界面只剩「接口返回了错误状态码」。
         if code == 401:
+            # 401 的头里没有 x-ratelimit-*，额度是空的。留一个标记，界面才能说
+            # 「Token 无效」而不是含糊的「暂时读不到」。
+            _RATE["auth_invalid"] = True
+            _RATE["authenticated"] = authed
             raise CheckError("rate_limited",
                              "HTTP 401（GitHub Token 无效或已过期）", code="gh401")
         if code in (403, 429):
@@ -704,6 +743,9 @@ def _blank(current, repo):
         "cached": False,
         "checked": False,
         "checked_at": 0,
+        # 额度快照在失败路径上也要有：token 无效（401）时的读不到，必须能被
+        # 界面说出来，而不是整个字段消失、那一行跟着不见。
+        "quota": quota(),
     }
 
 
@@ -801,6 +843,9 @@ def _lookup(current, repo, api, web, timeout, emit):
             stamp = _now()
             out["checked"] = True
             out["checked_at"] = int(stamp)
+            # 这一刻才取额度：_blank() 是在发请求之前造的，那时还没有 401，
+            # 也就没有 auth_invalid。不刷新的话，token 无效这件事传不到界面。
+            out["quota"] = quota()
             with _LOCK:
                 _FAIL["at"] = stamp
                 _FAIL["payload"] = _freeze(out)

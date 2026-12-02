@@ -264,6 +264,21 @@ class Handler(BaseHTTPRequestHandler):
             self._read_raw()
             body = self._body()
             if path == "/api/settings":
+                # token 的校验必须在 STORE.update 之前：那个调用会直接落盘，
+                # 坏值一旦写进配置，之后每次检查都会 401，而界面上只表现为
+                # 「额度读不到」，没人会想到是存进去的内容不对。
+                if "update_token" in body and update_mod is not None:
+                    try:
+                        if not update_mod.looks_like_token(
+                                body.get("update_token") or ""):
+                            return self._json({
+                                "ok": False,
+                                "error": "tokenInvalid",
+                                "settings": STORE.settings(),
+                                "servers": STORE.public_servers(),
+                            })
+                    except Exception as e:  # noqa: BLE001
+                        log("validate update token failed: %r" % (e,))
                 SETTINGS_LOCK.acquire()
                 try:
                     out = STORE.update(body)
@@ -288,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "update_token" in body and update_mod is not None:
                     try:
                         update_mod.set_token(body.get("update_token") or "")
+                    except update_mod.TokenFormatError:
+                        # 上面已经挡过一次，这里是万一被别的路径绕过时的兜底。
+                        log("update token rejected: not a GitHub token")
                     except Exception as e:  # noqa: BLE001
                         log("apply update token failed: %r" % (e,))
                 return self._json({"ok": True, "settings": out, "servers": STORE.public_servers()})
@@ -1066,7 +1084,13 @@ def start_background_threads():
         try:
             # 匿名额度按出口 IP 计（60/小时），共享出口常常抢不到；
             # 带上 token 是 5000/小时。
-            update_mod.set_token((STORE.settings() or {}).get("update_token") or "")
+            try:
+                update_mod.set_token(
+                    (STORE.settings() or {}).get("update_token") or "")
+            except update_mod.TokenFormatError:
+                # 存量配置里可能是坏值（历史版本存进去的），当成匿名跑，
+                # 界面上那行会说明 token 无效。
+                log("stored update token is not a GitHub token; running anonymously")
         except Exception as e:  # noqa: BLE001
             log("update token init failed: %r" % (e,))
         if installer_mod is not None:

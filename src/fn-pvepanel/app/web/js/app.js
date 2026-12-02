@@ -250,6 +250,10 @@
       /* 配额那一行：后端从 x-ratelimit-* 抓到 quota，写清是匿名还是带 token */
       quotaText() {
         const q = (this.updateInfo && this.updateInfo.quota) || {};
+        /* GitHub 回 401 时响应头里没有 x-ratelimit-*，额度必然是空的。
+           这是唯一能行动的一种：告诉用户去把 Token 重填一遍，而不是
+           「暂时读不到」（那句听着像等一会儿就好）。 */
+        if (q.auth_invalid) return this.t("update.quotaAuthInvalid");
         /* 没拿到额度数字时也不能整行消失：这一行是「token 有没有生效」的
            唯一线索，消失会让人以为功能没了。 */
         if (q.limit === undefined && q.remaining === undefined) {
@@ -941,7 +945,10 @@
           // 换了 token，配额也变了：强制重查一次让显示跟上。
           this.checkUpdate(true);
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          /* 后端拒绝保存时会回一个语言中立的码；直接显示码用户看不懂，
+             显示中文又没法跟着界面语言走。按码翻译一次，认不出来才回落原文。 */
+          const msg = String(e.message || e);
+          this.toast(msg === "tokenInvalid" ? t("update.tokenInvalid") : msg, "err");
         } finally {
           this.updateTokenSaving = false;
         }
