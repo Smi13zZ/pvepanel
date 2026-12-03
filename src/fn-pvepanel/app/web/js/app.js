@@ -73,6 +73,9 @@
     data() {
       return {
         loaded: false, busy: false, saving: false,
+        // 顶栏刷新按钮的旋转状态。必须在 data() 里声明：未声明的属性不是
+        // 响应式的，改了 class 也不会重绘。
+        refreshSpin: false,
         view: "dash", setTab: "servers",
         collapsed: false, navOpen: false,
         theme: "auto", lang: "zh",
@@ -656,6 +659,12 @@
            免得把遮罩底下的页面刷成错误态、还往右下角堆提示。 */
         if (this.updateInstalling) return;
         this.busy = true;
+        /* 顶栏刷新按钮的旋转反馈：请求和「至少转 SPIN_MIN 毫秒」并行跑，
+           谁慢等谁。PVE 采集本身常要几百毫秒到几秒，那种情况下旋转会一直
+           持续到数据回来，正是该有的样子。 */
+        const SPIN_MIN = 600;
+        const spinStart = Date.now();
+        this.refreshSpin = true;
         try {
           const r = force
             ? await API.refresh(this.activeId, this.timeframe)
@@ -665,6 +674,15 @@
         } catch (e) {
           this.quietPollError(e);
         } finally {
+          /* 只有「用户点的那一次」需要保证最短可见时长；自动轮询不闪这一下，
+             否则整页每隔 10 秒就转一圈，反而成了噪声。 */
+          if (force) {
+            const waited = Date.now() - spinStart;
+            if (waited < SPIN_MIN) {
+              await new Promise((r) => setTimeout(r, SPIN_MIN - waited));
+            }
+          }
+          this.refreshSpin = false;
           this.busy = false;
           this.$nextTick(() => { this.drawNodeChart(); this.drawRings(); });
         }
