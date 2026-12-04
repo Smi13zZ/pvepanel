@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>PVEpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.16">
+<link rel="stylesheet" href="./style.css?v=26.12.17">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -229,15 +229,36 @@
               <div class="alert" v-for="(a, i) in alerts.slice(0, 6)" :key="i" :class="a.level">
                 <span class="ic" v-html="ic(a.level === 'err' ? 'alert' : 'info')"></span>
                 <div class="txt"><b>{{ alertTitle(a) }}</b> <span class="d">{{ alertText(a) }}</span></div>
+                <button class="alert-mute" v-if="canIgnore(a)" :disabled="ignoringAlert === activeId + ':' + a.key"
+                        :title="t('alert.muteHint')" @click="toggleIgnoreAlert(a.key, true)">{{ t('alert.mute') }}</button>
               </div>
             </div>
             <div class="alert ok" v-else-if="!stale">
               <span class="ic" v-html="ic('check')"></span>
-              <div class="txt"><b>{{ t('dash.noAlerts') }}</b> <span class="d">{{ t('dash.noAlertsSub') }}</span></div>
+              <!-- 标题与副标题之间的间距由 .alert .txt 的 gap 提供，不靠模板空白：
+                   in-DOM 模板会把只含空白的文本节点（含这里的换行与 {{ ' ' }}）
+                   整段condense掉，两个 inline 元素于是直接贴在一起
+                   （实测截图里就是「暂无异常没有需要处理的告警」）。 -->
+              <div class="txt"><b>{{ t('dash.noAlerts') }}</b>
+                <!-- 有告警被忽略时不能说「备份均正常」：那正是被忽略掉的那条，
+                     说了就是在骗人。改成只描述「当前没有需要你处理的」。 -->
+                <span class="d">{{ ignoredAlerts.length ? t('dash.noAlertsSubMuted') : t('dash.noAlertsSub') }}</span>
+              </div>
             </div>
             <div class="alert warn" v-else>
               <span class="ic" v-html="ic('info')"></span>
               <div class="txt"><b>{{ t('dash.frozen') }}</b> <span class="d">{{ t('dash.frozenSub') }}</span></div>
+            </div>
+            <!-- 被忽略的告警：单独一行，可逐个恢复。
+                 不能因为滤掉就整块不显示 —— 那样「已忽略」和「已修好」在界面上
+                 长得一模一样，用户会以为自己真的没备份问题。
+                 分隔线只在上面真有告警时才画：上一条是绿色的「暂无异常」时，
+                 中间一条灰线看起来像页面出错（实测截图确认过）。 -->
+            <div class="alert-ignored" :class="{ 'with-line': alerts.length }" v-if="ignoredAlerts.length">
+              <span class="muted">{{ t('alert.ignoredCount', { n: ignoredAlerts.length }) }}</span>
+              <button v-for="ig in ignoredAlerts" :key="ig.key" class="alert-restore"
+                      :disabled="ignoringAlert === activeId + ':' + ig.key"
+                      @click="toggleIgnoreAlert(ig.key, false)">{{ t('alert.restore') }} · {{ alertKeyLabel(ig.key) }}</button>
             </div>
           </div>
         </div>
@@ -1222,11 +1243,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.16"></script>
-<script src="./js/util.js?v=26.12.16"></script>
-<script src="./js/charts.js?v=26.12.16"></script>
-<script src="./js/api.js?v=26.12.16"></script>
-<script src="./js/md.js?v=26.12.16"></script>
-<script src="./js/app.js?v=26.12.16"></script>
+<script src="./js/i18n.js?v=26.12.17"></script>
+<script src="./js/util.js?v=26.12.17"></script>
+<script src="./js/charts.js?v=26.12.17"></script>
+<script src="./js/api.js?v=26.12.17"></script>
+<script src="./js/md.js?v=26.12.17"></script>
+<script src="./js/app.js?v=26.12.17"></script>
 </body>
 </html>

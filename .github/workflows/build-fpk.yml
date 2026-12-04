@@ -68,6 +68,9 @@ jobs:
           # method out of its class, or a name used but never defined, both
           # compile cleanly and only fail on the device at request time.
           python3 -m compileall -q src/fn-pvepanel/app/server
+          # index.html 的 ?v= 缓存参数必须等于 manifest 版本，否则升级后
+          # 浏览器继续用缓存里的旧 app.js/css，新功能发布了用户看不到。
+          python3 tools/check_asset_versions.py
 
       - name: Docs references
         run: |
@@ -99,11 +102,13 @@ jobs:
           python3 tools/test_notify_log.py
           python3 tools/test_storage.py
           python3 tools/test_update.py
+          python3 tools/test_alert_ignore.py
 
       - name: Route and UI contracts
         run: |
           set -euo pipefail
           python3 tools/check_storage_api.py
+          python3 tools/check_alert_ignore_api.py
           python3 tools/check_update_ui.py
 
       - name: Install fnpack

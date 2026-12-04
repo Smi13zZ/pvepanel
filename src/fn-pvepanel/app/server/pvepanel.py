@@ -286,6 +286,11 @@ class Handler(BaseHTTPRequestHandler):
                     SETTINGS_LOCK.release()
                 if "refresh" in body or "timeframe" in body:
                     COLLECT.invalidate()
+                # 忽略/恢复告警要立刻生效：不清掉采集状态的话，下一次页面拉到的
+                # 还是改之前算好的快照，用户点了「忽略」得等一整轮轮询才消失，
+                # 看起来像没点中。只丢缓存，不多打一次 PVE。
+                if "ignored_alerts" in body:
+                    COLLECT.invalidate()
                 # 代理改了就立刻生效，不必重启：用户填完地址马上点「检查更新」
                 # 就该走新代理，否则会以为没保存成功。
                 if "update_proxy" in body and update_mod is not None:
@@ -331,6 +336,8 @@ class Handler(BaseHTTPRequestHandler):
                                                             server_id=sid)})
             if path == "/api/guest/action":
                 return self._json(self._guest_action(body))
+            if path == "/api/alerts/ignore":
+                return self._json(self._alerts_ignore(body))
             if path == "/api/notify/channel":
                 if body.get("_delete"):
                     return self._json(self._notify_delete(body))
@@ -840,6 +847,62 @@ class Handler(BaseHTTPRequestHandler):
         out = dict(data or {})
         out["ok"] = True
         return out
+
+    # ---------------- alerts ----------------
+
+    #: Alert keys the panel is allowed to mute. A whitelist, not the raw key from
+    #: the browser: an ignore entry that no longer exists would sit in the config
+    #: forever and silently swallow an alert if that key ever came back.
+    #: "perm" and "no_quorum" are deliberately absent - a wrong token and a lost
+    #: quorum make every other number on the page untrustworthy, so they must
+    #: stay impossible to hide.
+    IGNORABLE_ALERTS = (
+        "backup_missing", "backup_failed", "storage_high", "disk_temp",
+        "disk_health", "load_high", "mem_high", "node_offline", "sub_due",
+    )
+
+    def _alerts_ignore(self, body):
+        """Mute or unmute one alert kind for one server.
+
+        Deliberately narrow: the browser sends (server, key, ignore) instead of a
+        whole settings document. A full-document save here would reintroduce the
+        failure this project already paid for once - echoing a masked value back
+        as if it were a new one - and the user only ever changes one row.
+        """
+        body = body if isinstance(body, dict) else {}
+        sid = str(body.get("server") or "").strip()
+        key = str(body.get("key") or "").strip()
+        if not sid or not key:
+            return {"ok": False, "error": "缺少服务器或告警类型"}
+        if key not in self.IGNORABLE_ALERTS:
+            return {"ok": False, "error": "这类告警不允许忽略"}
+        known = {s.get("id") for s in STORE.servers()}
+        if sid not in known:
+            return {"ok": False, "error": "找不到这个服务器"}
+
+        want_ignore = bool(body.get("ignore"))
+        cur = dict(store_mod.ignored_alerts_map(
+            STORE.settings().get("ignored_alerts")))
+        keys = list(cur.get(sid) or [])
+        if want_ignore:
+            if key not in keys:
+                keys.append(key)
+        else:
+            keys = [k for k in keys if k != key]
+        if keys:
+            cur[sid] = keys
+        else:
+            cur.pop(sid, None)
+
+        SETTINGS_LOCK.acquire()
+        try:
+            STORE.update({"ignored_alerts": cur})
+        finally:
+            SETTINGS_LOCK.release()
+        # 下一次拉快照要按新的忽略表重算，否则页面上那条还得再留一轮。
+        COLLECT.invalidate(sid)
+        log("alert %s %s for server %s" % (key, "ignored" if want_ignore else "restored", sid))
+        return {"ok": True, "ignored_alerts": cur, "settings": STORE.settings()}
 
     def _storage_cleanup(self, body):
         """One cleanup pass over the package cache and/or the logs.

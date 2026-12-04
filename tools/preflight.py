@@ -55,6 +55,10 @@ step("update stage monotonicity", [sys.executable, os.path.join(ROOT, "tools", "
 # computed 当属性、methods 必须加括号。写错时界面渲染成 `function () { [native code] }`，
 # 静态检查完全看不出来（eMule 实际踩过一次）。
 step("template binding", [sys.executable, os.path.join(ROOT, "tools", "check_tpl_binding.py")])
+# index.html 里 ?v= 缓存参数必须跟 manifest 版本一致。写死的话升级后浏览器
+# 继续用缓存的旧 app.js/css，新功能发布了用户看不到（本项目实际踩过一次）。
+step("asset cache versions", [sys.executable,
+                              os.path.join(ROOT, "tools", "check_asset_versions.py")])
 step("python compiles", [sys.executable, "-m", "compileall", "-q", SERVER])
 
 # node --check on every front-end script; skip politely when node is absent.
@@ -80,7 +84,7 @@ else:
 for name in ("test_bootstrap", "test_maint", "test_upgrade_installer",
              "test_notify", "test_notify_log", "test_storage", "test_update",
              "test_clean_log", "test_notify_format",
-             "test_update_proxy"):
+             "test_update_proxy", "test_alert_ignore"):
     step(name, [sys.executable, os.path.join(ROOT, "tools", name + ".py")])
 
 # Release 正文的 Markdown 渲染器：渲染效果 + 注入防护，两类断言缺一不可。
@@ -99,6 +103,8 @@ step("notify log api", [sys.executable,
                         os.path.join(ROOT, "tools", "check_notify_log_api.py")])
 step("storage api", [sys.executable,
                      os.path.join(ROOT, "tools", "check_storage_api.py")])
+step("alert ignore api", [sys.executable,
+                          os.path.join(ROOT, "tools", "check_alert_ignore_api.py")])
 
 # The one-click update UI contract: phases, translatable failure codes, the
 # "any page" failure bar, attempt baseline, byte counters, rollback honesty.

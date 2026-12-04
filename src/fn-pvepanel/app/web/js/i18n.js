@@ -43,6 +43,7 @@
       "dash.alerts": "警告",
       "dash.noAlerts": "暂无异常",
       "dash.noAlertsSub": "节点、存储、备份、磁盘温度均正常",
+      "dash.noAlertsSubMuted": "没有需要处理的告警（有已忽略项，见下方）",
       "dash.frozen": "数据已冻结",
       "dash.frozenSub": "当前无法从 PVE 取到新数据，告警状态未知",
       "dash.chart": "资源曲线",
@@ -478,6 +479,14 @@
       "alert.title.perm": "权限不足",
       "alert.title.no_quorum": "集群失去仲裁",
 
+      // 「不再提示」相关。忽略态存在服务端，所以换设备打开也不会再被提醒。
+      "alert.mute": "不再提示",
+      "alert.muteHint": "以后不再提示这类告警，随时可以恢复",
+      "alert.ignored": "已忽略",
+      "alert.unignored": "已恢复提示",
+      "alert.ignoredCount": "已忽略 {n} 类告警",
+      "alert.restore": "恢复",
+
       "alert.err": "严重",
       "alert.warn": "警告",
 
@@ -536,6 +545,7 @@
       "dash.alerts": "Warnings",
       "dash.noAlerts": "No problems",
       "dash.noAlertsSub": "Nodes, storage, backups and disk temperatures are fine",
+      "dash.noAlertsSubMuted": "Nothing needs your attention (some alert types are muted - see below)",
       "dash.frozen": "Data frozen",
       "dash.frozenSub": "Cannot fetch new data from PVE; alert state is unknown",
       "dash.chart": "Resource history",
@@ -969,6 +979,13 @@
       "alert.perm": "Some data is unreadable; check that PVEAuditor is granted on / with Propagate checked",
       "alert.title.perm": "Permission denied",
       "alert.title.no_quorum": "Cluster lost quorum",
+
+      "alert.mute": "Don't warn again",
+      "alert.muteHint": "Stop showing this kind of alert; you can restore it at any time",
+      "alert.ignored": "Alert muted",
+      "alert.unignored": "Alert restored",
+      "alert.ignoredCount": "{n} alert type(s) muted",
+      "alert.restore": "Restore",
 
       "alert.err": "critical",
       "alert.warn": "warning",

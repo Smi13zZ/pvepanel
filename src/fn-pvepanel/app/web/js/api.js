@@ -91,6 +91,11 @@
     setActive: function (id) { return post("./api/active", { id: id }); },
     testServer: function (payload) { return post("./api/server/test", payload); },
     guestAction: function (payload) { return post("./api/guest/action", payload); },
+    /* 只改一条告警的忽略状态。故意不传整份 settings：这份草稿里带着其它
+       分区（包括打码后的密钥），整份回传会把标记当成新值存进去。 */
+    ignoreAlert: function (server, key, ignore) {
+      return post("./api/alerts/ignore", { server: server, key: key, ignore: !!ignore });
+    },
     notify: function () { return req("./api/notify"); },
     notifyLog: function (limit) {
       return req("./api/notify/log" + (limit ? "?limit=" + limit : ""));

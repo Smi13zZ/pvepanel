@@ -56,6 +56,14 @@ DEFAULTS = {
     },
     "load_warn": 0.85,
     "mem_warn": 90,
+    # 已忽略的告警，形如 {"<server_id>": ["backup_missing", ...]}。
+    # 按服务器分开记：Tiger 和 Chin 的备份情况不同，在一个上忽略不该
+    # 顺带把另一个也闭嘴。空字典表示谁都没忽略。
+    #
+    # 忽略态存在服务端而不是浏览器 localStorage，因为同一个面板常常在手机、
+    # 桌面、另一台电脑上同时开着；只存本地的话换一台设备又会被提醒一遍，
+    # 「每次打开都提醒」这个毛病等于没修。
+    "ignored_alerts": {},
     # 自动检查固定开启：界面不再提供开关，设置项保留只为兼容旧配置里
     # 被显式关掉过的那份（升级后照旧按用户原意跑，不会突然改行为）。
     "update_check": True,
@@ -89,6 +97,31 @@ SERVER_DEFAULTS = {
     "ca_pem": "",
     "enabled": True,
 }
+
+
+def ignored_alerts_map(raw):
+    """Normalise the stored ignore list into {server_id: [alert_key, ...]}.
+
+    Anything that is not a dict of lists of non-empty strings is dropped rather
+    than repaired: this value only ever comes from the panel itself, so a shape
+    we do not recognise means the file was edited by hand or half-written, and
+    guessing could silently mute an alert the user never chose to mute.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for sid, keys in raw.items():
+        sid = str(sid or "").strip()
+        if not sid or not isinstance(keys, (list, tuple)):
+            continue
+        clean = []
+        for k in keys:
+            k = str(k or "").strip()
+            if k and k not in clean:
+                clean.append(k)
+        if clean:
+            out[sid] = clean
+    return out
 
 
 class Store:
@@ -174,6 +207,7 @@ class Store:
                 merged = dict(DEFAULTS[key])
                 merged.update(self._cfg.get(key) or {})
                 out[key] = merged
+            out["ignored_alerts"] = ignored_alerts_map(self._cfg.get("ignored_alerts"))
             return out
 
     def update(self, patch):
@@ -191,6 +225,11 @@ class Store:
                             if ek in DEFAULTS["notify_events"]:
                                 merged[ek] = bool(ev)
                         self._cfg["notify_events"] = merged
+                    continue
+                if k == "ignored_alerts":
+                    # 整份替换：界面每次提交的就是它认为该被忽略的完整集合，
+                    # 逐键合并会让「恢复」永远删不掉条目。
+                    self._cfg["ignored_alerts"] = ignored_alerts_map(v)
                     continue
                 if k in ("refresh", "timeframe"):
                     if k == "refresh":

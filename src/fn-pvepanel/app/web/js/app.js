@@ -50,6 +50,14 @@
 
   const THEMES = ["auto", "light", "dark"];
   const THEME_ICON = { auto: "monitor", light: "sun", dark: "moon" };
+  /* 允许「不再提示」的告警类型。服务端有一份同样的白名单，而且服务端那份
+     才是真正生效的：这里只决定要不要把按钮画出来。
+     perm / no_quorum 刻意不在表里 —— 令牌错了或失去仲裁时整页数字都不可信，
+     那种情况不该被静音掉。 */
+  const IGNORABLE_ALERTS = [
+    "backup_missing", "backup_failed", "storage_high", "disk_temp",
+    "disk_health", "load_high", "mem_high", "node_offline", "sub_due",
+  ];
   const THEME_KEY = { auto: "side.theme.auto", light: "side.theme.light", dark: "side.theme.dark" };
   const TASK_KEYS = {
     vzdump: "task.backup", qmstart: "task.startvm", qmstop: "task.stopvm",
@@ -94,6 +102,9 @@
         lastError: "", errorAt: 0,
         gfilter: "all", gsearch: "",
         acting: null, testingServer: null,
+        /* 正在提交忽略状态的告警，形如 "<server>:<key>"。防连点，
+           也让按钮能显示成处理中。 */
+        ignoringAlert: "",
         serverForm: null, channelForm: null, confirmState: null,
         pickerOpen: null,
         testing: null,
@@ -365,6 +376,14 @@
       },
       services() { return (this.snapshot && this.snapshot.services) || []; },
       alerts() { return (this.snapshot && this.snapshot.alerts) || []; },
+      /* 被忽略的告警：服务端已经滤掉不显示，但把计数带回来。
+         没有这个计数，「已忽略」和「已修好」在界面上长得一模一样。 */
+      ignoredAlerts() {
+        const m = (this.snapshot && this.snapshot.alerts_ignored) || {};
+        return Object.keys(m).map(function (k) {
+          return { key: k, count: m[k] };
+        });
+      },
       alertErrors() { return this.alerts.filter(function (a) { return a.level === "err"; }).length; },
       backupGaps() { return (this.snapshot && this.snapshot.backup_gaps) || []; },
       subs() { return (this.snapshot && this.snapshot.subs) || {}; },
@@ -514,6 +533,22 @@
           if (table[key] !== undefined) return t(key, al.params || {});
         }
         return al.detail || "";
+      },
+      /* 这条告警能不能被用户忽略。服务端有同一份白名单；这里只用来决定
+         要不要画出那个按钮，真正的拦截在服务端。 */
+      canIgnore(al) {
+        return !!al.key && IGNORABLE_ALERTS.indexOf(al.key) >= 0;
+      },
+      isIgnored(key) {
+        const cur = (this.settings && this.settings.ignored_alerts) || {};
+        return (cur[this.activeId] || []).indexOf(key) >= 0;
+      },
+      /* 被忽略告警的短名称：复用告警标题那套词条，没有就用 key 本身，
+         绝不显示空白按钮（空白按钮比显示英文 key 更让人困惑）。 */
+      alertKeyLabel(key) {
+        const k = "alert.title." + key;
+        const table = window.I18N.STRINGS[this.lang] || {};
+        return table[k] !== undefined ? t(k) : key;
       },
       taskLabel(type) {
         const key = TASK_KEYS[type];
@@ -887,6 +922,29 @@
           this.toast(t("common.saved"));
         } catch (e) {
           this.toast(String(e.message || e), "err");
+        }
+      },
+
+      // 单条告警的「不再提示 / 恢复提示」。
+      // 只提交 (server, key, ignore) 三个字段：整份 settings 里带着打码后的
+      // 渠道密钥，整份回传会把 __SET__ 当成新密钥存进去 —— 这种事在本项目
+      // 已经真实发生过一次，所以这里宁可多一条窄接口。
+      async toggleIgnoreAlert(key, ignore) {
+        if (!this.activeId || !key) return;
+        const busyKey = this.activeId + ":" + key;
+        if (this.ignoringAlert === busyKey) return;
+        this.ignoringAlert = busyKey;
+        try {
+          const r = await API.ignoreAlert(this.activeId, key, ignore);
+          this.settings = Object.assign(this.settings, r.settings || {});
+          this.toast(t(ignore ? "alert.ignored" : "alert.unignored"));
+          // 立刻重算一次快照：服务端已按新忽略表过滤，不主动拉的话这条要等
+          // 下一轮轮询才消失/出现，看起来像点了没反应。
+          await this.refresh(true);
+        } catch (e) {
+          this.toast(String(e.message || e), "err");
+        } finally {
+          this.ignoringAlert = "";
         }
       },
 

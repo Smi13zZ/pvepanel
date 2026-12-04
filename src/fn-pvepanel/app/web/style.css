@@ -679,12 +679,63 @@ canvas { display: block; width: 100%; height: 100%; }
 .alert .txt { min-width: 0; }
 .alert .txt b { font-weight: 600; }
 .alert .txt .d { color: var(--dim); }
+/* 标题 + 说明的间距。
+   不要靠模板里的空格：in-DOM 模板把只含空白的文本节点整段 condense 掉，
+   b 和 span 会直接贴着（实测截图里是「暂无异常有已忽略项…」）。
+   也不要靠 b 的 margin：这里两个元素在行内流里，margin-left 虽然生效，
+   但一旦说明换行就会和标题错开。给 .txt 一个 flex 行加 gap，两个元素各自
+   成项，间距由 gap 统一提供，换行时也不会错位。 */
+.alert .txt {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0 6px;
+}
 .alert.err { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 24%, transparent); }
 .alert.err .ic { color: var(--danger); }
 .alert.warn { background: color-mix(in srgb, var(--warn) 10%, transparent); border-color: color-mix(in srgb, var(--warn) 26%, transparent); }
 .alert.warn .ic { color: var(--warn); }
 .alert.ok { background: color-mix(in srgb, var(--ok) 9%, transparent); border-color: color-mix(in srgb, var(--ok) 22%, transparent); }
 .alert.ok .ic { color: var(--ok); }
+
+/* ---- 告警的「不再提示」 ----
+   按钮贴着右边缘、字号比正文小一档：它是这条告警的附属动作，不是主要内容。
+   margin-left:auto 把它推到行尾，因此不需要再给 .txt 加 flex:1。 */
+.alert .txt { flex: 1 1 auto; }
+.alert-mute {
+  flex: 0 0 auto; align-self: center;
+  border: 1px solid transparent; background: transparent;
+  color: var(--dim); cursor: pointer;
+  font-size: 12px; font-weight: 500; white-space: nowrap;
+  padding: 3px 8px; border-radius: var(--radius-sm);
+  transition: background .12s, color .12s, border-color .12s;
+}
+.alert-mute:hover:not(:disabled) {
+  background: var(--card); border-color: var(--border); color: var(--text);
+}
+.alert-mute:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 被忽略告警的汇总行。刻意做成卡片底部的次要信息（细上边线 + 灰字），
+   而不是又一条黄色告警 —— 用户就是因为不想再看见它才忽略的。 */
+.alert-ignored {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-top: 10px; padding-top: 9px;
+  font-size: 12.5px;
+}
+/* 只有上面真有告警行时才补这条分隔线，否则它会紧贴着绿色「暂无异常」，
+   看起来像一条莫名的裂口。 */
+.alert-ignored.with-line { border-top: 1px solid var(--border-soft); }
+.alert-ignored .muted { color: var(--faint); }
+.alert-restore {
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--dim); cursor: pointer;
+  font-size: 12px; line-height: 1;
+  padding: 5px 9px; border-radius: 999px;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.alert-restore:hover:not(:disabled) {
+  background: var(--muted); color: var(--text);
+  border-color: color-mix(in srgb, var(--text) 20%, var(--border));
+}
+.alert-restore:disabled { opacity: .5; cursor: not-allowed; }
 
 .chart-wrap { position: relative; width: 100%; height: 220px; }
 .chart-wrap.sm { height: 150px; }

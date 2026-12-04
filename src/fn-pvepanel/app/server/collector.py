@@ -400,7 +400,7 @@ class Collector:
             "server": {"id": rec.get("id"), "name": rec.get("name") or rec.get("host"),
                        "host": rec.get("host"), "port": rec.get("port")},
             "timeframe": tf,
-            "ok": False, "stale": False, "errors": [], "alerts": [],
+            "ok": False, "stale": False, "errors": [], "alerts": [], "alerts_ignored": {},
             "meta": {"fetched_at": int(time.time()), "auth_failed": False, "configured": True},
         }
         if not rec.get("host"):
@@ -574,7 +574,10 @@ class Collector:
             if isinstance(sub, dict) and sub.get("status"):
                 snap["subs"][n] = sub
 
-        snap["alerts"] = self._alerts(snap, cfg)
+        # 被用户忽略的告警在这里就滤掉，而不是前端隐藏：notifier 消费的正是
+        # snap["alerts"]，服务端过滤之后推送也一并闭嘴，两处不会各说各话。
+        snap["alerts"], snap["alerts_ignored"] = self._visible_alerts(
+            self._alerts(snap, cfg), (cfg.get("ignored_alerts") or {}).get(rec.get("id")))
         snap["ok"] = True
         snap["meta"]["fetched_at"] = int(time.time())
         with st.lock:
@@ -668,6 +671,29 @@ class Collector:
         return out
 
     # ---------------- alerts ----------------
+
+    def _visible_alerts(self, alerts, ignored):
+        """Drop the alerts the user chose to ignore; report how many, per key.
+
+        The count has to leave with the snapshot, otherwise "ignored" is
+        indistinguishable from "fixed" - the card would say 暂无异常 while nine
+        guests still have no backup, and the user would never learn that the
+        condition is still there (or that they could un-ignore it).
+
+        Returns (kept, {key: count}). Returning the count instead of stashing it
+        on self keeps this callable from two servers' refreshes at once.
+        """
+        ignored = set(ignored or [])
+        if not ignored:
+            return alerts, {}
+        kept, hidden = [], {}
+        for a in alerts:
+            key = a.get("key") or ""
+            if key and key in ignored:
+                hidden[key] = hidden.get(key, 0) + 1
+                continue
+            kept.append(a)
+        return kept, hidden
 
     def _alerts(self, snap, cfg):
         """Build the alert list.
