@@ -189,6 +189,68 @@ check("collector filters before exposing alerts",
 check("snapshot declares the ignored map",
       '"alerts": [], "alerts_ignored": {}' in col)
 
+# ------------------------------------------------------- 两个动作按钮同款外观
+# 「不再提示」和「取消忽略」是同一件事的两个方向。曾经一个是无边框透明文字、
+# 另一个是圆胶囊 —— 用户反馈「看不出来是按钮」「很丑」。外观统一靠共用同一条
+# 选择器实现；分开写两条规则迟早会漂，所以这里断言它们仍在同一个规则里。
+print("[UNIT] alert action buttons share one look")
+
+web = os.path.join(PROJECT_DIR, "src", "fn-pvepanel", "app", "web")
+with open(os.path.join(web, "style.css"), encoding="utf-8") as f:
+    css = f.read()
+with open(os.path.join(web, "index.html"), encoding="utf-8") as f:
+    html = f.read()
+
+check("both buttons declared in one rule",
+      ".alert-mute,\n.alert-unignore {" in css)
+if ".alert-mute,\n.alert-unignore {" not in css:
+    # Split without the guard would raise IndexError and abort the run with a
+    # traceback instead of one readable FAIL line.
+    print("")
+    print("FAILED: the shared selector is missing; the rest cannot be checked")
+    sys.exit(1)
+shared_rule = css.split(".alert-mute,\n.alert-unignore {")[1].split("}")[0]
+# 边框比通用 .btn 深一档：纯 --border 压在告警的浅黄/浅红底色上几乎融进去，
+# 看着仍像一段文字。混一点正文色才在任何底色上立得起来。
+check("the shared rule draws a real border",
+      "border: 1px solid color-mix(in srgb, var(--text) 16%, var(--border))" in shared_rule)
+check("the shared rule sets one height for both",
+      "height: 24px" in shared_rule)
+check("no leftover round-pill style",
+      ".alert-restore" not in css)
+check("unignore name is set off by a divider, not merged into the label",
+      "border-left: 1px solid var(--border-soft)" in css)
+check("un-ignore button uses the shared class",
+      'class="alert-unignore"' in html)
+check("un-ignore button is not styled as the old pill",
+      'class="alert-restore"' not in html)
+# 汇总行是 flex 容器，告警行那条 margin-left:auto 在里面会把按钮各自顶开。
+check("margin reset inside the summary row",
+      ".alert-ignored .alert-unignore { margin-left: 0; }" in css)
+
+# 强制停止在常态下也要看得出是按钮：只加浅红边框，不加底色。
+check("forced-stop keeps a danger border when idle",
+      "border-color: color-mix(in srgb, var(--danger) 34%, transparent)" in css)
+
+# ---------------------------------------------------------------- 文案完整性
+# 「取消忽略」换了词条名；旧键若残留而新键缺失，按钮会渲染成空白。
+with open(os.path.join(web, "js", "i18n.js"), encoding="utf-8") as f:
+    i18n = f.read()
+at_en = i18n.find("en: {")
+zh_part, en_part = i18n[:at_en], i18n[at_en:]
+for key in ("alert.mute", "alert.muteHint", "alert.unignore",
+            "alert.unignoreHint", "alert.ignoredCount"):
+    check("zh has %s" % key, '"%s"' % key in zh_part)
+    check("en has %s" % key, '"%s"' % key in en_part)
+check("old restore key removed (zh)", '"alert.restore"' not in zh_part)
+check("old restore key removed (en)", '"alert.restore"' not in en_part)
+# 被忽略项的短名称复用告警标题词条；缺一条就渲染成英文 key。
+for key in ("backup_missing", "storage_high", "disk_temp", "load_high",
+            "mem_high", "disk_health", "node_offline", "backup_failed",
+            "sub_due", "perm", "no_quorum"):
+    check("zh has alert.title.%s" % key, '"alert.title.%s"' % key in zh_part)
+    check("en has alert.title.%s" % key, '"alert.title.%s"' % key in en_part)
+
 print("")
 if FAILS:
     print("FAILED: " + ", ".join(FAILS))

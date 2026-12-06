@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>PVEpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.18">
+<link rel="stylesheet" href="./style.css?v=26.12.19">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -256,9 +256,10 @@
                  中间一条灰线看起来像页面出错（实测截图确认过）。 -->
             <div class="alert-ignored" :class="{ 'with-line': alerts.length }" v-if="ignoredAlerts.length">
               <span class="muted">{{ t('alert.ignoredCount', { n: ignoredAlerts.length }) }}</span>
-              <button v-for="ig in ignoredAlerts" :key="ig.key" class="alert-restore"
+              <button v-for="ig in ignoredAlerts" :key="ig.key" class="alert-unignore"
                       :disabled="ignoringAlert === activeId + ':' + ig.key"
-                      @click="toggleIgnoreAlert(ig.key, false)">{{ t('alert.restore') }} · {{ alertKeyLabel(ig.key) }}</button>
+                      :title="t('alert.unignoreHint')"
+                      @click="toggleIgnoreAlert(ig.key, false)">{{ t('alert.unignore') }}<span class="k">{{ alertKeyLabel(ig.key) }}</span></button>
             </div>
           </div>
         </div>
@@ -1243,11 +1244,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.18"></script>
-<script src="./js/util.js?v=26.12.18"></script>
-<script src="./js/charts.js?v=26.12.18"></script>
-<script src="./js/api.js?v=26.12.18"></script>
-<script src="./js/md.js?v=26.12.18"></script>
-<script src="./js/app.js?v=26.12.18"></script>
+<script src="./js/i18n.js?v=26.12.19"></script>
+<script src="./js/util.js?v=26.12.19"></script>
+<script src="./js/charts.js?v=26.12.19"></script>
+<script src="./js/api.js?v=26.12.19"></script>
+<script src="./js/md.js?v=26.12.19"></script>
+<script src="./js/app.js?v=26.12.19"></script>
 </body>
 </html>

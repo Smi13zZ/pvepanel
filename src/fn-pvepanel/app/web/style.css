@@ -696,22 +696,43 @@ canvas { display: block; width: 100%; height: 100%; }
 .alert.ok { background: color-mix(in srgb, var(--ok) 9%, transparent); border-color: color-mix(in srgb, var(--ok) 22%, transparent); }
 .alert.ok .ic { color: var(--ok); }
 
-/* ---- 告警的「不再提示」 ----
+/* ---- 告警上的动作按钮：「不再提示」/「取消忽略」 ----
    按钮贴着右边缘、字号比正文小一档：它是这条告警的附属动作，不是主要内容。
-   margin-left:auto 把它推到行尾，因此不需要再给 .txt 加 flex:1。 */
+   margin-left:auto 把它推到行尾，因此不需要再给 .txt 加 flex:1。
+
+   这两个按钮必须长得一模一样（同一件事的两种方向，只差文案）：
+   原先一个是无边透明文字、另一个是圆胶囊，看起来像两种不同的控件。
+   统一成实边框 + 卡片底色 —— 它是可以点的按钮，不是一段说明文字；
+   放在带色告警底色上时，卡片底色又正好把它从底色里区分出来。 */
 .alert .txt { flex: 1 1 auto; }
-.alert-mute {
-  flex: 0 0 auto; align-self: center;
-  border: 1px solid transparent; background: transparent;
-  color: var(--dim); cursor: pointer;
-  font-size: 12px; font-weight: 500; white-space: nowrap;
-  padding: 3px 8px; border-radius: var(--radius-sm);
+.alert-mute,
+.alert-unignore {
+  flex: 0 0 auto; align-self: center; margin-left: auto;
+  display: inline-flex; align-items: center;
+  height: 24px; padding: 0 9px;
+  /* 比通用 .btn 的边框深一档：通用边框是纯 --border，放在告警的浅黄/浅红底色上
+     几乎融进背景，看着还是像一段文字。混一点正文色才在任何底色上都立得起来。 */
+  border: 1px solid color-mix(in srgb, var(--text) 16%, var(--border));
+  border-radius: var(--radius-sm);
+  background: var(--card); color: var(--dim);
+  cursor: pointer; white-space: nowrap;
+  font-size: 12px; font-weight: 500; line-height: 1;
   transition: background .12s, color .12s, border-color .12s;
 }
-.alert-mute:hover:not(:disabled) {
-  background: var(--card); border-color: var(--border); color: var(--text);
+.alert-mute:hover:not(:disabled),
+.alert-unignore:hover:not(:disabled) {
+  background: var(--muted); border-color: var(--faint); color: var(--text);
 }
-.alert-mute:disabled { opacity: .5; cursor: not-allowed; }
+.alert-mute:disabled,
+.alert-unignore:disabled { opacity: .5; cursor: not-allowed; }
+/* 被忽略项的名字跟在动作后面，用一条细竖线隔开、颜色更淡：
+   动作是按钮的主体，名字只用来分清这是哪一条。不加这条线时
+   「取消忽略 虚拟机无备份」会读成一句话，看不出前半截是可点的动作。 */
+.alert-unignore .k {
+  margin-left: 7px; padding-left: 7px;
+  border-left: 1px solid var(--border-soft);
+  color: var(--faint);
+}
 
 /* 被忽略告警的汇总行。刻意做成卡片底部的次要信息（细上边线 + 灰字），
    而不是又一条黄色告警 —— 用户就是因为不想再看见它才忽略的。 */
@@ -724,18 +745,9 @@ canvas { display: block; width: 100%; height: 100%; }
    看起来像一条莫名的裂口。 */
 .alert-ignored.with-line { border-top: 1px solid var(--border-soft); }
 .alert-ignored .muted { color: var(--faint); }
-.alert-restore {
-  border: 1px solid var(--border); background: var(--card);
-  color: var(--dim); cursor: pointer;
-  font-size: 12px; line-height: 1;
-  padding: 5px 9px; border-radius: 999px;
-  transition: background .12s, color .12s, border-color .12s;
-}
-.alert-restore:hover:not(:disabled) {
-  background: var(--muted); color: var(--text);
-  border-color: color-mix(in srgb, var(--text) 20%, var(--border));
-}
-.alert-restore:disabled { opacity: .5; cursor: not-allowed; }
+/* 汇总行是 flex 容器：按钮上的 margin-left:auto（告警行里用来推到行尾）
+   在这里会把每个按钮各自顶开、彼此拉开距离，看起来像断开了。 */
+.alert-ignored .alert-unignore { margin-left: 0; }
 
 .chart-wrap { position: relative; width: 100%; height: 220px; }
 .chart-wrap.sm { height: 150px; }
@@ -1349,8 +1361,18 @@ canvas { display: block; width: 100%; height: 100%; }
 .acts .btn.sm.icon { width: 28px; height: 28px; padding: 0; flex: 0 0 28px; }
 .acts .btn.sm.icon span { display: flex; align-items: center; justify-content: center; }
 .acts .btn.sm.icon:hover:not(:disabled) { border-color: var(--faint); }
-.acts .btn.sm.icon.danger { color: var(--danger); border-color: transparent; background: transparent; }
-.acts .btn.sm.icon.danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
+/* 强制停止（方块图标）在常态下就带一圈浅红边框。
+   三个行内图标按钮里只有它是破坏性动作，之前把它做成无边框透明图标，
+   看着和旁边的重启/关机完全同级 —— 既看不出是个按钮，也看不出要小心。
+   只加边框、不加底色：告警色不该在常态下抢过虚拟机名和状态。 */
+.acts .btn.sm.icon.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 34%, transparent);
+  background: transparent;
+}
+.acts .btn.sm.icon.danger:hover:not(:disabled) {
+  background: var(--danger-soft); border-color: var(--danger);
+}
 /* 安装日志：卡片里的一块只读输出。等宽字体 + 保留换行，行数不多（12 行），
    短日志不滚动，超过一定高度才出现滚动条。只在失败时展开 —— 升级途中这堆输出
    用户看不懂也帮不上忙，失败时它是唯一能说清卡在哪一步的证据。
