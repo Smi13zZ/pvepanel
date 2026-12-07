@@ -597,13 +597,28 @@ input[type="number"] { -moz-appearance: textfield; }
 .relnotes > br + br { display: none; }
 
 /* ---------------- toasts / log ---------------- */
-.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 90; display: flex; flex-direction: column; gap: 8px; }
+.toasts { position: fixed; right: 16px; bottom: 16px; z-index: 100; display: flex; flex-direction: column; gap: 8px; }
 .toast {
   padding: 10px 14px; border-radius: var(--radius); font-size: 13px;
   background: var(--card); border: 1px solid var(--border);
-  box-shadow: var(--shadow-pop); max-width: 360px; animation: popin .16s ease;
+  box-shadow: var(--shadow-pop); animation: popin .16s ease;
+  /* 窄窗口下别顶出屏幕：右侧固定 16px，宽度按视口收 */
+  max-width: min(360px, calc(100vw - 32px));
+  /* 提示只有一行，这一行就是「标题」；行高 1.5 = 19.5px，与 13px 字号配平 */
+  line-height: 1.5;
+  font-weight: 500;
+  /* 错误原文里的长 token（URL、路径、IP:端口）不再撑破卡片 */
+  overflow-wrap: anywhere;
 }
 .toast.err { border-color: var(--danger); color: var(--danger); }
+/* 提醒只染边框与底色，文字保持 --text：成功和提醒是正常流程里的一句话，
+   描一圈彩边会让一次保存也看起来像需要处理的告警。 */
+.toast.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 7%, var(--card));
+}
+/* .toast.ok 故意不写样式：成功提示是正常流程，不该描彩边。
+   留这句是免得下次看到 class 里有个 ok 以为漏了。 */
 @keyframes popin { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* The log is plain text and must WRAP, never scroll sideways.
@@ -1226,7 +1241,7 @@ canvas { display: block; width: 100%; height: 100%; }
   .chin { order: 2; flex: 1 1 calc(100% - 46px); }
   .chrow .btn { order: 3; flex: 1 1 auto; }
 
-  .content { padding: 12px 10px calc(28px + env(safe-area-inset-bottom)); }
+  .content { padding: 12px 10px calc(28px + env(safe-area-inset-bottom, 0px)); }
   .grid.c1, .grid.c2, .grid.c3 { grid-template-columns: minmax(0, 1fr); }
   .grid.c4 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .stat { padding: 12px; gap: 6px; }
@@ -1355,6 +1370,17 @@ canvas { display: block; width: 100%; height: 100%; }
   .nlogrow { padding: 9px 10px; gap: 8px; }
   .nlogstate { font-size: 10.5px; line-height: 17px; padding: 0 7px; }
   .nlogtitle { font-size: 13px; }
+
+  /* 提示条通栏：桌面上靠右 16px、最宽 360px，在 375px 及更窄的机型上
+     360 + 16 = 376 会把左边缘推出屏幕（360px 机型推出 16px）。
+     改成左右各 12px 通栏，并避开 iPhone 的 Home 指示条。
+     超过 60vh 内部滚动，避免一屏提示把整页顶走。 */
+  .toasts {
+    left: 12px; right: 12px;
+    bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+    max-height: 60vh; overflow-y: auto;
+  }
+  .toast { max-width: none; }
 }
 
 /* ---------------- guest row actions ---------------- */

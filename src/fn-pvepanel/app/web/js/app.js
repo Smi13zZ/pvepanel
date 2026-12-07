@@ -651,13 +651,37 @@
         this.toast(this.netErrText(e), "err");
       },
 
+      /* 失败文案一律「对象 + 动作 + 失败」，不把后端原文当整句甩给用户。
+         后端 message 是中文，英文界面不能原样漏出去 —— 与 Fail2ban 的
+         localizeErr 同一个立场：中文界面用原话（更具体），英文界面只留本地模板。 */
+      errText(e, actionKey) {
+        const what = t(actionKey);
+        /* 只认 message 字段和字符串本体：直接 String(e) 会把没有 message 的
+           错误对象变成 "[object Object]"，那不是给用户看的东西。 */
+        let msg = "";
+        if (e && typeof e.message === "string") msg = e.message;
+        else if (typeof e === "string") msg = e;
+        if (this.lang !== "en" && msg) return t("err.withReason", { what: what, msg: msg });
+        return t("err.plain", { what: what });
+      },
+
+      /* 停留时长按「读得完」算，不按「成功/失败」算。
+         200ms/字 = 300 字/分的保守阅读速度；base 保证短句也有基本可读时间；
+         封顶 9 秒 —— 再长就不该靠一闪而过的提示，要留在页面上。
+         原先这里是写死的 3600，结果 61 字的文案和 3 字的「已保存」给了一样久。 */
+      toastDwell(msg, tone) {
+        const n = String(msg || "").length;
+        const base = tone === "err" ? 3200 : 2600;
+        return Math.min(9000, Math.max(base, n * 200));
+      },
+
       toast(msg, tone) {
         const item = { msg: msg, tone: tone || "" };
         this.toasts.push(item);
         setTimeout(() => {
           const i = this.toasts.indexOf(item);
           if (i >= 0) this.toasts.splice(i, 1);
-        }, 3600);
+        }, this.toastDwell(msg, tone));
       },
 
       // ---- data ----
@@ -821,10 +845,10 @@
             API.setActive(r.server.id).catch(function () {});
           }
           this.serverForm = null;
-          this.toast(t("common.saved"));
+          this.toast(t("set.serverSaved"));
           await this.refresh(true);
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveServer"), "err");
         } finally {
           this.saving = false;
         }
@@ -846,7 +870,7 @@
               this.snapshot = null;
               await this.refresh(true);
             } catch (e) {
-              this.toast(String(e.message || e), "err");
+              this.toast(this.errText(e, "act.deleteServer"), "err");
             }
           },
         };
@@ -901,9 +925,9 @@
         try {
           const r = await API.saveSettings(patch);
           this.settings = Object.assign(this.settings, r.settings || {});
-          this.toast(t("common.saved"));
+          this.toast(t("set.notifySwitchSaved"));
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveNotifySwitch"), "err");
           try {
             const r2 = await API.settings();
             if (r2 && r2.settings) this.settings = Object.assign(this.settings, r2.settings);
@@ -919,9 +943,9 @@
         try {
           const r = await API.saveSettings({ notify_events: events });
           this.settings = Object.assign(this.settings, r.settings || {});
-          this.toast(t("common.saved"));
+          this.toast(t("set.notifyEventSaved"));
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveNotifyEvents"), "err");
         }
       },
 
@@ -942,7 +966,7 @@
           // 下一轮轮询才消失/出现，看起来像点了没反应。
           await this.refresh(true);
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveAlertIgnore"), "err");
         } finally {
           this.ignoringAlert = "";
         }
@@ -965,10 +989,10 @@
           const r = await API.saveSettings(body);
           this.settings = Object.assign(this.settings, r.settings || {});
           if (r.servers) this.servers = r.servers;
-          if (!silent) this.toast(t("common.saved"));
+          if (!silent) this.toast(t("set.settingsSaved"));
           if (patch && patch.refresh) this.startPolling();
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveSettings"), "err");
         } finally {
           this.saving = false;
         }
@@ -995,7 +1019,7 @@
             this.toast(t("update.proxyCleared"));
           }
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveProxy"), "err");
         } finally {
           this.updateProxySaving = false;
         }
@@ -1095,9 +1119,9 @@
           });
           if (r.notify) this.notify = r.notify;
           this.channelForm = null;
-          this.toast(t("common.saved"));
+          this.toast(t("set.channelSaved"));
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveChannel"), "err");
         } finally {
           this.saving = false;
         }
@@ -1115,7 +1139,7 @@
               if (r.notify) this.notify = r.notify;
               this.toast(t("common.deleted"));
             } catch (e) {
-              this.toast(String(e.message || e), "err");
+              this.toast(this.errText(e, "act.deleteChannel"), "err");
             }
           },
         };
@@ -1126,10 +1150,10 @@
         this.testing = ch.id;
         try {
           const r = await API.testChannel(ch);
-          this.toast(r.ok ? t("common.saved") : (r.detail || r.error || t("guest.failed", { msg: "?" })),
+          this.toast(r.ok ? t("set.pushSent") : (r.detail || r.error || t("guest.failed", { msg: "?" })),
                      r.ok ? "" : "err");
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.testChannel"), "err");
         } finally {
           this.testing = null;
           // The test is a delivery like any other, so it just became a new row.
@@ -1488,7 +1512,7 @@
           await API.backupExport();
           this.toast(t("backup.exported"));
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.exportConfig"), "err");
         }
       },
 
@@ -1500,7 +1524,7 @@
           this.toast(t("backup.exportedTo", { path: r.path || "?" }));
           await this.loadMaint();
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.writeBackupDir"), "err");
         } finally {
           this.maintBusy = false;
         }
@@ -1546,10 +1570,10 @@
             auto_backup_interval_hours: Number(this.autoForm.auto_backup_interval_hours) || 24,
             auto_backup_retention_days: Number(this.autoForm.auto_backup_retention_days) || 7,
           }, true);
-          this.toast(t("common.saved"));
+          this.toast(t("set.autoBackupSaved"));
           await this.loadMaint();
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.saveAutoBackup"), "err");
         } finally {
           this.maintBusy = false;
         }
@@ -1563,7 +1587,7 @@
           this.toast(t("backup.runDone", { name: r.name || "?" }));
           await this.loadMaint();
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.runBackup"), "err");
         } finally {
           this.maintBusy = false;
         }
@@ -1603,7 +1627,7 @@
               this.toast(t("backup.deleted"));
               await this.loadMaint();
             } catch (e) {
-              this.toast(String(e.message || e), "err");
+              this.toast(this.errText(e, "act.deleteBackup"), "err");
             }
           },
         };
@@ -1619,7 +1643,7 @@
           if (!Array.isArray(this.storage.items)) this.storage.items = [];
           if (!Array.isArray(this.storage.updates)) this.storage.updates = [];
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          this.toast(this.errText(e, "act.loadStorage"), "err");
         } finally {
           this.storageLoading = false;
         }
@@ -1733,7 +1757,7 @@
               self.notifyLogTotal = 0;
               self.toast(t("notifyLog.cleared"));
             } catch (e) {
-              self.toast(String(e.message || e), "err");
+              self.toast(self.errText(e, "act.clearNotifyLog"), "err");
             } finally {
               self.clearingNotifyLog = false;
             }
