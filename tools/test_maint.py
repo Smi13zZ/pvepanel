@@ -138,6 +138,64 @@ def test_make_backup_redacted():
     eq(doc["payload"]["config"]["notify_channels"][0]["type"], "bark", "channel type kept")
 
 
+def test_redact_covers_every_declared_channel_secret():
+    """脱敏必须覆盖 notify.CHANNEL_TYPES 声明的**每一个** secret 字段。
+
+    这里不手写字段名，而是从 notify 自己声明的 secrets 里取 —— 脱敏名单与
+    渠道定义必须同源，否则加一个渠道就会漏一个字段。实测漂过：内置名单只有
+    五个精确名，13 个 secret 字段里漏了 8 个（sendkey / app_token / bot_token /
+    corpsecret / headers / 三个 url）。
+    """
+    import notify
+
+    channels = []
+    expect_blank = []       # (索引, 字段名)
+    for idx, (ctype, meta) in enumerate(sorted(notify.CHANNEL_TYPES.items())):
+        secrets = list(meta.get("secrets") or ())
+        config = {}
+        for field in secrets:
+            config[field] = "REAL-VALUE-%d-%s" % (idx, field)
+            expect_blank.append((idx, field))
+        # 一个非 secret 字段，用来确认脱敏没有把正常内容也清掉
+        config["server"] = "https://example.invalid"
+        channels.append({"id": "c%d" % idx, "type": ctype, "config": config})
+
+    state = {"config": {"update_token": "ghp_PAT", "notify_channels": channels},
+             "servers": []}
+    doc = maint.make_backup(lambda: state, "v", include_secrets=False)
+    got = doc["payload"]["config"]["notify_channels"]
+
+    leaked = []
+    for idx, field in expect_blank:
+        value = got[idx]["config"].get(field)
+        if value not in ("", None):
+            leaked.append((got[idx]["type"], field, value))
+    eq(leaked, [], "每个声明的 secret 都被清空（漏了：%r）" % (leaked,))
+
+    # GitHub PAT 在面板配置里，不属于任何渠道，必须单独覆盖
+    eq(doc["payload"]["config"]["update_token"], "", "update_token blanked")
+
+    # 非 secret 字段不能被误清
+    eq(got[0]["config"]["server"], "https://example.invalid", "非 secret 字段保留")
+
+    print("        覆盖 %d 个渠道 / %d 个 secret 字段" % (len(channels), len(expect_blank)))
+
+
+def test_redact_keeps_full_backup_intact():
+    """含密钥的备份（默认那种）不能被动过 —— 它要能真正恢复。"""
+    import notify
+    channels = [{"id": "c", "type": "telegram",
+                 "config": {"bot_token": "123:ABC", "chat_id": "1"}}]
+    state = {"config": {"update_token": "ghp_PAT", "notify_channels": channels},
+             "servers": [{"id": "s", "token": "PVE-TOKEN"}]}
+    doc = maint.make_backup(lambda: state, "v", include_secrets=True)
+    eq(doc["contains_secrets"], True, "contains_secrets")
+    eq(doc["payload"]["config"]["update_token"], "ghp_PAT", "update_token kept")
+    eq(doc["payload"]["config"]["notify_channels"][0]["config"]["bot_token"],
+       "123:ABC", "bot_token kept")
+    eq(doc["payload"]["servers"][0]["token"], "PVE-TOKEN", "server token kept")
+
+
 def test_make_backup_detaches_from_live_state():
     """A backup must be a snapshot, not a live view of the store's dicts."""
     live = {"config": {"refresh": 10}, "servers": [{"id": "a", "token": "t"}]}
@@ -654,6 +712,8 @@ def main():
     print("[make_backup]")
     run(test_make_backup_keeps_secrets_by_default)
     run(test_make_backup_redacted)
+    run(test_redact_covers_every_declared_channel_secret)
+    run(test_redact_keeps_full_backup_intact)
     run(test_make_backup_detaches_from_live_state)
     run(test_make_backup_tolerates_garbage_state)
 

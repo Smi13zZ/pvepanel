@@ -35,6 +35,11 @@ import os
 import re
 import time
 
+try:  # notify.py 与 maint.py 同目录；单独跑 maint 的测试里它可能不可用
+    import notify as _notify
+except Exception:  # noqa: BLE001 - 没有 notify 就退回内置名单
+    _notify = None
+
 APP_NAME = "fn-pvepanel"
 
 BACKUP_PREFIX = "pvepanel-backup-"
@@ -50,8 +55,31 @@ DEFAULT_RETENTION_DAYS = 30
 DEFAULT_INTERVAL_HOURS = 24
 
 # Leaf key names whose values never belong in a redacted export. Compared
-# case-insensitively; "key" catches the bark/devkey style channel secrets.
-SECRET_KEY_NAMES = frozenset(("token", "pve_token", "secret", "password", "key"))
+# case-insensitively.
+#
+# 这份内置名单只是**兜底**。真正的权威是 notify.CHANNEL_TYPES 里每个渠道自己
+# 声明的 secrets —— 渠道的字段名由 notify.py 定义，脱敏名单就该从那里取，否则
+# 两边一定会漂移。实测漂过：内置名单只有 token/pve_token/secret/password/key
+# 五个精确名，而 notify.py 声明了 13 个 secret 字段，于是 serverchan 的
+# sendkey、wxpusher 的 app_token、telegram 的 bot_token、wecom_app 的
+# corpsecret、webhook 的 headers、以及 dingtalk/slack/feishu 的 url 全都没被
+# 清空 —— 「导出不含密钥」这句承诺对它们不成立。
+SECRET_KEY_NAMES = frozenset((
+    "token", "pve_token", "secret", "password", "key",
+    # 面板自身配置里的 GitHub PAT，不属于任何通知渠道，notify 那边看不到它。
+    # 实测它会原样留在「不含密钥」的导出里。
+    "update_token",
+))
+
+
+def secret_key_names():
+    """实际用于脱敏的键名集合：内置兜底 + notify 声明的全部 secrets。"""
+    names = set(SECRET_KEY_NAMES)
+    if _notify is not None:
+        for meta in (getattr(_notify, "CHANNEL_TYPES", {}) or {}).values():
+            for field in (meta or {}).get("secrets") or ():
+                names.add(str(field).lower())
+    return names
 
 _NAME_RE = re.compile(
     r"^" + re.escape(BACKUP_PREFIX) + r"(\d{8}-\d{6})(?:-\d+)?"
@@ -123,23 +151,28 @@ def _snapshot(get_state):
     return json.loads(json.dumps(payload, ensure_ascii=False))
 
 
-def _redact(node):
+def _redact(node, names=None):
     """Blank every secret bearing leaf in place, keeping the shape intact.
 
     Structure is preserved on purpose: a restore must still see the servers and
     channels, just with empty credentials. Keys are never removed, so the result
     is still a valid backup document.
+
+    ``names`` 在递归里只算一次：secret_key_names() 要遍历 notify 的全部渠道，
+    每个叶子都重算一遍没必要。
     """
+    if names is None:
+        names = secret_key_names()
     if isinstance(node, dict):
         for key in list(node.keys()):
             value = node[key]
-            if isinstance(value, str) and str(key).lower() in SECRET_KEY_NAMES:
+            if isinstance(value, str) and str(key).lower() in names:
                 node[key] = ""
             else:
-                _redact(value)
+                _redact(value, names)
     elif isinstance(node, list):
         for item in node:
-            _redact(item)
+            _redact(item, names)
     return node
 
 
