@@ -2,20 +2,7 @@
 
 ## 26.12.21
 
-**「导出不含密钥」这句承诺漏了 8 个字段，现在真的不漏了。**
-
-- **脱敏名单改从渠道定义里取**：`maint.py` 原本用一份写死的五个键名
-  （token / pve_token / secret / password / key）做精确匹配，而 `notify.py`
-  里 11 个通知渠道自己声明了 13 个 secret 字段。两边一漂移，下面这些就原样
-  留在了「不含密钥」的导出里：Server 酱的 `sendkey`、WxPusher 的 `app_token`、
-  Telegram 的 `bot_token`、企业微信应用的 `corpsecret`、自定义 Webhook 的
-  `headers`，以及钉钉 / Slack / 飞书的 `url`（这三家的 url 里直接带 token）。
-- **面板自身的 GitHub Token 也补上了**：`update_token` 不在任何渠道定义里，
-  之前一直会被导出。现在显式加进名单。
-- **含密钥的备份不受影响**：默认那种（自动备份）照旧保留全部凭据，它要能真正
-  恢复。改动只作用于「导出配置」那条走 `include_secrets=False` 的路径。
-- 新增两条测试锁住这件事：一条从 `notify.CHANNEL_TYPES` 反推全部 secret 字段
-  逐个断言被清空，一条断言完整备份里凭据还在。以后加渠道不会再漏。
+- 修复导出配置时部分通知渠道的密钥未被清除的问题。
 
 ## 26.12.20
 
