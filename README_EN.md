@@ -39,30 +39,33 @@ Those should be one glance away, not five clicks deep in a Proxmox console.
 
 | Area | What you get |
 |---|---|
-| **Overview** | CPU, memory and load each get their own card so one bad number cannot hide behind another; cluster quorum and HA state, uptime, kernel and boot mode; **warning summary**; resource history (hour / day / week / month / year, with a real time axis); storage usage |
+| **All servers** | A read-only card wall: online state, node count, running / stopped guests, peak CPU / memory / storage level, active alert count and the first two alerts per server. Click a card to switch the current server and open its overview; offline cards are greyed out with no made-up numbers |
+| **Overview** | CPU, memory and load each get their own card so one bad number cannot hide behind another; cluster quorum and HA state, uptime, kernel and boot mode; **alert summary**; resource history (hour / day / week / month / year, with a real time axis); storage usage; pending package updates per node (expand for package names and versions, kernel updates marked as needing a reboot) |
 | **Guests** | VMs and containers in one list; filter by all / running / stopped; search by name or VMID; CPU and memory use, uptime, template marker; **start / shutdown / force-stop / reboot** with confirmation (force-stop warns about data loss) |
+| **Guest details** | Click a name for a read-only view (full-screen on phones): hour / day / week / month / year curves for CPU, memory, disk read/write and network in/out; cores, memory, machine, BIOS, display, disks and NICs; snapshots (name / time / includes RAM); recent tasks and backup results for that guest |
 | **Storage** | One row per storage: usage ring, used / total, available, content types, node, shared flag, online state |
 | **Disks** | Physical drives with model, size, health, **temperature** and SSD wear; plus the list of guests **not covered by any backup job** |
+| **Backup coverage** | One row per guest: latest successful backup time and age, size, storage, the last 10 run results as dots; summary in three levels (OK / stale / no record) with a configurable stale threshold |
 | **Tasks** | Backup / migration / power tasks with result, paginated 10 per page; subscription status; system service health |
-| **Settings · Servers** | Manage several PVE endpoints as cards; add / edit / delete; **test an endpoint without switching to it**; set as current |
-| **Settings · Notifications** | Nine push channels; twelve event types toggled individually; per-event cooldown so one alert cannot spam you |
+| **Settings · Servers** | Manage several PVE endpoints as cards; add / edit / delete; **test an endpoint without switching to it**; set as current; per-server **maintenance window** (start / end may cross midnight, weekdays, optional end date) that mutes pushes only while the page still shows alerts |
+| **Settings · Notifications** | 11 push channels; thirteen event types toggled individually (including alert resolved); per-event cooldown so one alert cannot spam you; recovery notices include how long the alert lasted |
 | **Settings · Maintenance** | Export / import configuration, export to the on-device backup folder, automatic backups (interval + retention), restore or delete any backup |
 | **Settings · Update** | Reads the latest GitHub release and compares it with the running build; **one-click update** (package verified before uninstalling, automatic rollback if it fails to start) |
 | **Settings · Appearance** | Dark / light / follow-system, Chinese and English, refresh interval |
 | **Mobile** | Drawer sidebar, card layouts, horizontally scrollable tables, no horizontal overflow — works inside the fnOS phone app's embedded browser |
 | **Deep links** | `?view=` `?tab=` `?tf=` `?lang=` `?theme=` `?server=` to open a page, a chart range, or force a theme |
 
-### What the warnings cover
+### What the alerts cover
 
 Node offline · cluster lost quorum · storage above threshold · **guest without backup** · backup job failed ·
 disk SMART error · **disk temperature above threshold** · high load · memory pressure · subscription expiring ·
 permission denied · token invalid.
 
-Every one of them can be pushed to your phone through the nine notification channels.
+Every one of them can be pushed to your phone through the 11 notification channels; a pushed alert also gets a recovery notice with how long it lasted when it clears (it can be switched off separately in notification settings).
 
 ### Supported notification channels
 
-Bark / Server Chan / PushPlus / WxPusher / Telegram / WeCom bot / DingTalk bot / Slack / custom webhook.
+Bark / ServerChan / PushPlus / WxPusher / Telegram / WeCom bot / DingTalk bot / Slack / WeCom app message / Feishu bot / custom webhook.
 
 ---
 
@@ -312,7 +315,7 @@ to keep the stored value.
 ### 2. Overview
 
 Three cards for CPU, memory and load — **kept separate** so one out-of-range number cannot hide behind
-another. Below them: cluster summary (quorum, HA, kernel, boot mode, uptime), the warning list,
+another. Below them: cluster summary (quorum, HA, kernel, boot mode, uptime), the alert list,
 resource history and storage usage.
 
 The history chart has five ranges, with a real time axis:
@@ -342,8 +345,8 @@ The table scrolls horizontally when needed — every column stays available.
 
 ### 5. Notifications
 
-Add channels under **Settings → Notifications**; twelve event types toggle individually.
-The push rule is exactly the warning list you see on screen — there is no case where the panel shows
+Add channels under **Settings → Notifications**; thirteen event types toggle individually.
+The push rule is exactly the alert list you see on screen — there is no case where the panel shows
 red but nothing is pushed, or the other way round.
 
 Each event carries its own cooldown (storage 6h, load 30min, subscription 24h, …), so a recurring alert
@@ -442,7 +445,7 @@ src/fn-pvepanel/
 └── app/
     ├── server/              # pvepanel.py (HTTP + routes), collector.py (collection + cache),
     │                        # pveclient.py (connection pool), store.py (config + tokens),
-    │                        # notify.py (nine channels), update.py, installer.py, maint.py
+    │                        # notify.py (11 channels), update.py, installer.py, maint.py
     ├── web/                 # index.html + style.css + js/ + lib/vue.global.prod.js
     └── ui/                  # desktop entry (index.cgi reverse proxy) and nine icon sizes
 ```

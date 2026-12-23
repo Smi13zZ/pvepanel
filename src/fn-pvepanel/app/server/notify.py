@@ -254,6 +254,7 @@ EVENTS = {
     "sub_due":          {"zh": "订阅到期",      "en": "Subscription due",     "level": "warn"},
     "auth_failed":      {"zh": "认证失败",      "en": "Authentication failed", "level": "err"},
     "update_available": {"zh": "有新版本",      "en": "Update available",     "level": "info"},
+    "alert_recovered":  {"zh": "告警恢复",      "en": "Alert resolved",       "level": "info"},
 }
 
 TITLE_PREFIX = "PVEpanel"

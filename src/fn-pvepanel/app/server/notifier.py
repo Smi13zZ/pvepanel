@@ -21,6 +21,11 @@ import threading
 import time
 import uuid
 
+try:
+    import store as store_mod
+except Exception:  # pragma: no cover - store is always shipped next to this file
+    store_mod = None
+
 #: Delivery records: one entry per push attempt, newest first.
 #:
 #: The point is answering "did it actually go out, and what did it say" without
@@ -172,6 +177,8 @@ COOLDOWN = {
     # 停机/恢复是一对会来回切换的状态，冷却不能太长，否则「又停了」收不到。
     "guest_stopped": 300,
     "update_available": 24 * 3600,
+    # 告警恢复通知：同一实体的恢复消息至少间隔 60 秒，避免抖动刷屏。
+    "alert_recovered": 60,
 }
 
 # How the collector's alert titles map onto the event keys the settings page
@@ -210,7 +217,84 @@ HEADLINE = {
     # 现在补上，否则 push_update / push_guest_stopped 取不到标题。
     "update_available": ("有新版本", "Update available"),
     "guest_stopped": ("虚拟机停机", "Guest stopped"),
+    "alert_recovered": ("告警恢复", "Alert resolved"),
 }
+
+# collector 的告警 key 与通知事件 key 的对应：忽略表里存的是前者，
+# 通知开关里用的是后者。
+COLLECTOR_TO_EVENT = {
+    "storage_high": "storage_full",
+    "disk_temp": "disk_temp",
+    "disk_health": "disk_health",
+    "backup_missing": "backup_missing",
+    "backup_failed": "backup_failed",
+    "load_high": "load_high",
+    "mem_high": "mem_high",
+    "node_offline": "node_offline",
+    "sub_due": "sub_due",
+}
+
+# 恢复通知正文里用的说法：比「XX 告警已恢复」更具体，读起来不像系统术语。
+RECOVERED = {
+    "node_offline": ("节点恢复在线", "Node back online"),
+    "storage_full": ("存储水位恢复正常", "Storage usage back to normal"),
+    "disk_temp": ("磁盘温度恢复正常", "Disk temperature back to normal"),
+    "disk_health": ("磁盘健康告警已解除", "Disk health alert cleared"),
+    "backup_failed": ("备份失败告警已解除", "Backup failure alert cleared"),
+    "backup_missing": ("虚拟机备份覆盖已恢复", "Backup coverage restored"),
+    "load_high": ("负载恢复正常", "Load back to normal"),
+    "mem_high": ("内存压力解除", "Memory pressure relieved"),
+    "sub_due": ("订阅到期提醒已解除", "Subscription alert cleared"),
+    "auth_failed": ("Token 已恢复可用", "Token is valid again"),
+    "guest_stopped": ("虚拟机已重新运行", "Guest is running again"),
+}
+
+
+def alert_entity(key, params):
+    """Stable identity of one alert, independent of the numbers in its text.
+
+    The old dedupe key embedded the rendered detail ("local 已用 87%"), so a
+    percentage ticking from 87 to 88 looked like a brand new alert and reset
+    the cooldown. Identity is event + subject; the numbers only decorate.
+    """
+    p = params if isinstance(params, dict) else {}
+    key = COLLECTOR_TO_EVENT.get(key, key)
+    if key == "node_offline":
+        return "node:%s" % (p.get("node") or "")
+    if key == "storage_full":
+        return "storage:%s/%s" % (p.get("node") or "", p.get("storage") or "")
+    if key in ("disk_temp", "disk_health"):
+        return "disk:%s:%s" % (p.get("node") or "", p.get("dev") or "")
+    if key == "backup_failed":
+        return "backup:%s:%s" % (p.get("node") or "", p.get("vmid") or "")
+    if key == "backup_missing":
+        return "backup_missing"
+    if key in ("load_high", "mem_high", "sub_due"):
+        return "%s:%s" % (key, p.get("node") or "")
+    return key
+
+
+def format_duration(seconds, lang="zh"):
+    """Human duration for recovery notices. Negative/unknown -> a dash."""
+    try:
+        sec = int(max(0, float(seconds)))
+    except (TypeError, ValueError):
+        sec = 0
+    if lang == "en":
+        if sec < 60:
+            return "less than a minute"
+        if sec < 3600:
+            return "%d min" % (sec // 60)
+        if sec < 86400:
+            return "%d h %d min" % (sec // 3600, (sec % 3600) // 60)
+        return "%d d %d h" % (sec // 86400, (sec % 86400) // 3600)
+    if sec < 60:
+        return "不到1分钟"
+    if sec < 3600:
+        return "%d分钟" % (sec // 60)
+    if sec < 86400:
+        return "%d小时%d分钟" % (sec // 3600, (sec % 3600) // 60)
+    return "%d天%d小时" % (sec // 86400, (sec % 86400) // 3600)
 
 
 # --------------------------------------------------------------------------
@@ -359,6 +443,104 @@ class Notifier:
         # 虚拟机上一轮的运行状态：{server_label: {vmid: {node, name, status}}}
         self._guest_states = {}
         self._guest_lock = threading.Lock()
+        # 已经推送过停机的虚拟机：{server_label: {vmid: since_epoch}}，
+        # 重新运行且开启「告警恢复」时据此补发一条恢复通知。
+        self._guest_stop_notified = {}
+        # 告警状态机：{server_label: {"alerts": {entity: {...}}, "auth": {...}}}。
+        # 懒加载自 notify-state.json；进程重启后仍认得「这条告警之前推过」，
+        # 恢复通知不会因为重启而丢失或重复。
+        self._alert_states = None
+        self._state_lock = threading.RLock()
+        self._observe_lock = threading.Lock()
+
+    def _load_alert_states(self):
+        with self._state_lock:
+            if self._alert_states is None:
+                data = load_notify_state(self.var_dir)
+                raw = data.get("alert_states")
+                out = {}
+                if isinstance(raw, dict):
+                    for label, item in raw.items():
+                        if not isinstance(item, dict):
+                            continue
+                        alerts = item.get("alerts") if isinstance(item.get("alerts"), dict) else {}
+                        auth = item.get("auth") if isinstance(item.get("auth"), dict) else {}
+                        if alerts or auth:
+                            out[str(label)] = {"alerts": dict(alerts), "auth": dict(auth)}
+                self._alert_states = out
+            return self._alert_states
+
+    def _save_alert_states(self):
+        if not self.var_dir:
+            return
+        with NOTIFY_STATE_LOCK:
+            state = load_notify_state(self.var_dir)
+            with self._state_lock:
+                state["alert_states"] = self._alert_states or {}
+            save_notify_state(self.var_dir, state)
+
+    def _in_maintenance(self, snap, now=None):
+        """True when this server's maintenance window is active right now."""
+        if store_mod is None:
+            return False
+        sid = str((snap.get("server") or {}).get("id") or "")
+        if not sid:
+            return False
+        try:
+            cfg = self.store.settings()
+            wins = store_mod.maintenance_windows_map(cfg.get("maintenance_windows"))
+            return store_mod.maintenance_active(wins.get(sid), now=now)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _alert_identity(alert):
+        """(collector key, event key, params) for one collector alert row."""
+        alert = alert if isinstance(alert, dict) else {}
+        ckey = str(alert.get("key") or "").strip()
+        if not ckey:
+            ckey = TITLE_TO_EVENT.get(alert.get("title") or "", "")
+        event = COLLECTOR_TO_EVENT.get(ckey, ckey)
+        params = alert.get("params") if isinstance(alert.get("params"), dict) else {}
+        return ckey, event, params
+
+    def _compose_alert(self, ckey, event, alert, label, lang, stamp):
+        head = HEADLINE.get(event)
+        zh_head = head[0] if head else (alert.get("title") or event)
+        en_head = head[1] if head else (alert.get("title") or event)
+        # 英文正文按 (key, params) 重新拼，不再把中文 detail 抄进英文段。
+        # collector 的告警 key 与通知事件 key 不完全相同：存储水位是
+        # storage_high，通知开关叫 storage_full。翻译表用的是 collector 的
+        # key，这里必须把两者对上，否则英文段会退回中文原句。
+        params = alert.get("params") if isinstance(alert.get("params"), dict) else {}
+        detail_key = ckey
+        if event == "sub_due":
+            days = int(params.get("days") or 0)
+            detail_key = "sub_due_expired" if days <= 0 else "sub_due_soon"
+        zh_detail = detail_zh(detail_key, params, alert.get("detail") or "")
+        en_detail = detail_en(detail_key, params, zh_detail)
+        return alert_message(zh_head, en_head, label, zh_detail, en_detail, lang, stamp)
+
+    def _compose_recovery(self, rec, label, lang, stamp, now):
+        event = rec.get("event") or ""
+        head = RECOVERED.get(event) or HEADLINE.get(event) or (event, event)
+        secs = max(0, int(now) - int(rec.get("since") or now))
+        dur_zh = format_duration(secs, "zh")
+        dur_en = format_duration(secs, "en")
+        return alert_message(
+            "告警恢复", "Alert resolved", label,
+            "%s（持续 %s）" % (head[0], dur_zh),
+            "%s (lasted %s)" % (head[1], dur_en),
+            lang, stamp)
+
+    def _push_recovery(self, rec, label, lang, stamp, now, key=""):
+        title, body = self._compose_recovery(rec, label, lang, stamp, now)
+        sent = self.push("alert_recovered", title, body)
+        if sent:
+            self.log("alert %s recovered for %s (%s)" % (
+                rec.get("event") or rec.get("ckey") or key, label,
+                format_duration(int(now) - int(rec.get("since") or now), "en")))
+        return sent
 
     def _enabled(self, event):
         cfg = self.store.settings()
@@ -454,49 +636,148 @@ class Notifier:
         label = server_name or (snap.get("server") or {}).get("name") or ""
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         lang = self._ui_lang()
+        now = time.time()
+        meta = snap.get("meta") if isinstance(snap.get("meta"), dict) else {}
+        auth_failed = bool(meta.get("auth_failed"))
+        # A failed or stale snapshot is not evidence that anything recovered:
+        # the alert list it carries is the last good one, or empty.
+        trustworthy = (snap.get("ok") is not False and not snap.get("stale")
+                       and not auth_failed)
+        maintenance = self._in_maintenance(snap, now=now)
 
-        if snap.get("meta", {}).get("auth_failed") and self._enabled("auth_failed"):
-            if self._allowed("auth_failed:%s" % label):
-                head = HEADLINE["auth_failed"]
-                title, body = alert_message(
-                    head[0], head[1], label,
-                    detail_zh("auth_failed", {"node": label}),
-                    detail_en("auth_failed", {"node": label}),
-                    lang, stamp)
-                self.push("auth_failed", title, body)
+        with self._observe_lock:
+            states = self._load_alert_states()
+            entry = states.get(label)
+            if entry is None:
+                entry = {"alerts": {}, "auth": {}}
+                states[label] = entry
+            changed = False
 
-        for alert in snap.get("alerts") or []:
-            key = TITLE_TO_EVENT.get(alert.get("title") or "")
-            if not key or not self._enabled(key):
-                continue
-            dedupe = "%s:%s:%s" % (key, label, alert.get("detail") or "")
-            if not self._allowed(dedupe):
-                continue
-            head = HEADLINE.get(key)
-            zh_head = head[0] if head else (alert.get("title") or key)
-            en_head = head[1] if head else (alert.get("title") or key)
-            # 英文正文按 (key, params) 重新拼，不再把中文 detail 抄进英文段。
-            # 订阅到期分「即将到期」与「已过期」，collector 用同一个 key 两种文案，
-            # 靠 params 里的 days 区分。
-            detail_key = key
-            params = alert.get("params") if isinstance(alert.get("params"), dict) else {}
-            if key == "sub_due":
-                days = int(params.get("days") or 0)
-                detail_key = "sub_due_expired" if days <= 0 else "sub_due_soon"
-            # 中文与英文都按 (key, params) 重新拼：collector 的 detail 里带着
-            # 节点名，而正文第一行「服务器：」已经写过了；数字与中文单位之间
-            # 也不该有空格。detail 只在没有模板时兜底。
-            zh_detail = detail_zh(detail_key, params, alert.get("detail") or "")
-            en_detail = detail_en(detail_key, params, zh_detail)
-            title, body = alert_message(
-                zh_head, en_head, label, zh_detail, en_detail, lang, stamp)
-            self.push(key, title, body)
+            if auth_failed:
+                if self._enabled("auth_failed"):
+                    if self._allowed("auth_failed:%s" % label):
+                        head = HEADLINE["auth_failed"]
+                        title, body = alert_message(
+                            head[0], head[1], label,
+                            detail_zh("auth_failed", {"node": label}),
+                            detail_en("auth_failed", {"node": label}),
+                            lang, stamp)
+                        sent = self.push("auth_failed", title, body)
+                        if sent:
+                            entry["auth"] = {"since": int(now), "notified": True}
+                            changed = True
+                        else:
+                            self._unarm("auth_failed:%s" % label)
+                # Alerts from a dead token are meaningless; leave their state
+                # alone so they neither fire nor resolve on this snapshot.
+                if changed:
+                    self._save_alert_states()
+                return
+
+            if not trustworthy:
+                # Stale/ok=false snapshot: keep the state untouched. Recovery
+                # must only be declared from a fresh successful collection.
+                return
+
+            # ---- auth recovered ----
+            auth = entry.get("auth") or {}
+            if auth.get("notified"):
+                entry["auth"] = {}
+                changed = True
+                if (not maintenance and self._enabled("alert_recovered")
+                        and self._allowed("alert_recovered:%s:auth" % label)):
+                    rec = {"event": "auth_failed", "since": auth.get("since") or now}
+                    if self._push_recovery(rec, label, lang, stamp, now, "auth"):
+                        self.log("alert auth_failed recovered for %s" % label)
+
+            # ---- current alerts ----
+            ignored = set((snap.get("alerts_ignored") or {}).keys())
+            seen = set()
+            muted_keys = set()
+            for alert in snap.get("alerts") or []:
+                if not isinstance(alert, dict):
+                    continue
+                ckey, event, params = self._alert_identity(alert)
+                if not event:
+                    continue
+                # UI-only alerts (permission hint, lost quorum) have no push
+                # event at all; tracking them would only grow the state file.
+                if event not in HEADLINE:
+                    continue
+                entity = alert_entity(ckey, params)
+                dedupe = "%s:%s:%s" % (event, label, entity)
+                seen.add(entity)
+                prev = entry["alerts"].get(entity)
+                if prev is None:
+                    prev = {"event": event, "ckey": ckey, "since": int(now),
+                            "notified": False}
+                    entry["alerts"][entity] = prev
+                    changed = True
+                else:
+                    # keep the original start time; refresh the payload keys
+                    if prev.get("event") != event or prev.get("ckey") != ckey:
+                        prev["event"] = event
+                        prev["ckey"] = ckey
+                        changed = True
+                if maintenance or not self._enabled(event):
+                    # Silent window: the entity is still tracked so that after
+                    # the window a still-present alert pushes normally, and a
+                    # new alert never steals the cooldown during the window.
+                    # Maintenance also clears the cooldown so the alert is not
+                    # left muted after the window ends.
+                    if maintenance:
+                        self._unarm(dedupe)
+                    if not self._enabled(event):
+                        muted_keys.add(ckey)
+                    continue
+                if not self._allowed(dedupe):
+                    continue
+                title, body = self._compose_alert(ckey, event, alert, label, lang, stamp)
+                sent = self.push(event, title, body)
+                if sent:
+                    if not prev.get("notified"):
+                        prev["notified"] = True
+                        changed = True
+                else:
+                    # no channel / every channel failed: give the next poll a
+                    # fresh chance instead of sitting out the cooldown
+                    self._unarm(dedupe)
+
+            # ---- disappeared alerts -> recovery notices ----
+            for entity in list(entry["alerts"].keys()):
+                if entity in seen:
+                    continue
+                rec = entry["alerts"].pop(entity)
+                changed = True
+                if not rec.get("notified"):
+                    continue              # never pushed -> nothing to recover
+                if rec.get("ckey") in ignored:
+                    # The user muted this kind of alert; it was not fixed.
+                    self._unarm("%s:%s:%s" % (rec.get("event"), label, entity))
+                    continue
+                if (rec.get("ckey") in muted_keys
+                        or not self._enabled(rec.get("event") or "")):
+                    # Its notification type is switched off now, so it is
+                    # silenced, not recovered.
+                    self._unarm("%s:%s:%s" % (rec.get("event"), label, entity))
+                    continue
+                if maintenance:
+                    continue
+                if not self._enabled("alert_recovered"):
+                    continue
+                if not self._allowed("alert_recovered:%s:%s" % (label, entity)):
+                    continue
+                self._push_recovery(rec, label, lang, stamp, now, entity)
+
+            if changed:
+                self._save_alert_states()
 
         # 虚拟机停机：collector 只把「停机」当成状态字段，不产生告警行，
         # 所以这里自己比对前后两轮快照。
-        self._watch_guest_states(snap, label)
+        if trustworthy:
+            self._watch_guest_states(snap, label, maintenance=maintenance)
 
-    def _watch_guest_states(self, snap, label):
+    def _watch_guest_states(self, snap, label, maintenance=False):
         """跟踪每台虚拟机的运行状态，从 running 变成 stopped 时推一条。
 
         collector 只把「停机」当成状态字段，不产生告警行，所以这里自己比对
@@ -522,8 +803,7 @@ class Notifier:
             self._guest_states[key] = current
         if previous is None:
             return                       # 首次见到：只建立基线，不推
-        if not self._enabled("guest_stopped"):
-            return
+        noted = self._guest_stop_notified.setdefault(label, {})
         for vmid, info in current.items():
             old = previous.get(vmid)
             if not old:
@@ -531,10 +811,29 @@ class Notifier:
             status = info.get("status")
             dedupe = "guest_stopped:%s:%s" % (label, vmid)
             if old.get("status") == "running" and status == "stopped":
-                self.push_guest_stopped(info.get("node"), vmid, info.get("name"), label)
+                if maintenance or not self._enabled("guest_stopped"):
+                    continue
+                before = self._last.get(dedupe, 0)
+                if self.push_guest_stopped(info.get("node"), vmid, info.get("name"), label):
+                    noted[vmid] = before or time.time()
             elif old.get("status") == "stopped" and status == "running":
                 # 拉起来了：撤掉这台机器的冷却，下次再停还能推
                 self._unarm(dedupe)
+                since = noted.pop(vmid, None)
+                if since is None:
+                    continue
+                if maintenance or not self._enabled("alert_recovered"):
+                    continue
+                if not self._allowed("alert_recovered:%s:guest:%s" % (label, vmid)):
+                    continue
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                now = time.time()
+                rec = {"event": "guest_stopped", "since": int(since)}
+                title, body = self._compose_recovery(
+                    rec, label, self._ui_lang(), stamp, now)
+                sent = self.push("alert_recovered", title, body)
+                if sent:
+                    self.log("alert guest_stopped recovered for %s/%s" % (label, vmid))
 
     def _ui_lang(self):
         """面板界面语言：推送给所有渠道共用一套。"""

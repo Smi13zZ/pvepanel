@@ -262,9 +262,20 @@ class PVEClient:
         """
         t0 = time.time()
         domains = self.request("/api2/json/access/domains")
+        # PVE returns [{realm: "pam", type: "pam", ...}, ...]. There is no
+        # "name" field: reading only that produced [None] and the diagnose
+        # route crashed with TypeError on ", ".join([None]).
+        names = []
+        for d in domains or []:
+            if isinstance(d, dict):
+                label = d.get("realm") or d.get("name")
+                if label:
+                    names.append(str(label))
+            elif d:
+                names.append(str(d))
         return {
             "latency_ms": int((time.time() - t0) * 1000),
-            "domains": [d.get("name") if isinstance(d, dict) else str(d) for d in (domains or [])],
+            "domains": names,
         }
 
     def close(self):

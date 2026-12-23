@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>PVEpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.21">
+<link rel="stylesheet" href="./style.css?v=26.12.23">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -138,6 +138,72 @@
         <button class="btn primary" @click="go('settings')">{{ t('nav.settings') }}</button>
       </div>
 
+      <!-- ---------- maintenance window banner: pushes are muted, page still shows alerts ---------- -->
+      <div class="mwbanner" v-if="snapshot && snapshot.maintenance && snapshot.maintenance.active">
+        <span class="ic" v-html="ic('info')"></span>
+        <span>{{ mwinBannerText() }}</span>
+      </div>
+
+      <!-- ================= 全部服务器（只读） ================= -->
+      <template v-if="view === 'fleet' && servers.length">
+        <div class="toolbar">
+          <div class="fleetintro">
+            <b>{{ t('fleet.title') }}</b>
+            <span class="faint">{{ t('fleet.sub') }} · {{ t('fleet.hint') }}</span>
+          </div>
+          <div class="spacer"></div>
+          <button class="btn sm" @click="loadFleet()" :disabled="fleetLoading">{{ t('fleet.refresh') }}</button>
+        </div>
+        <div class="fleetgrid" v-if="fleet.cards && fleet.cards.length">
+          <div class="fcard" v-for="c in fleet.cards" :key="c.id"
+               :class="{ off: !c.online, cur: c.id === activeId }"
+               @click="openFleetCard(c)" :title="t('fleet.open')">
+            <div class="fcard-head">
+              <span class="fcard-name ellipsis">{{ c.name || c.host }}</span>
+              <span class="tagcur" v-if="c.id === activeId">{{ t('fleet.current') }}</span>
+              <div class="spacer"></div>
+              <span class="state" :class="c.online && !c.auth_failed ? 'running' : 'unknown'">
+                <i class="dot"></i>{{ c.auth_failed ? t('fleet.authFailed') : (c.online ? t('fleet.online') : t('fleet.offline')) }}
+              </span>
+            </div>
+            <div class="fcard-addr mono">{{ c.host }}:{{ c.port }}</div>
+            <template v-if="c.online">
+              <div class="fcard-nums">
+                <div class="fn"><span class="fk">{{ t('fleet.nodes') }}</span>
+                  <span class="fv">{{ c.nodes_online }}/{{ c.nodes_total }}</span></div>
+                <div class="fn"><span class="fk">{{ t('fleet.guests') }}</span>
+                  <span class="fv">{{ c.guests_running }} {{ t('fleet.running') }} · {{ c.guests_stopped }} {{ t('fleet.stopped') }}</span></div>
+                <div class="fn"><span class="fk">{{ t('fleet.cpuMax') }}</span>
+                  <span class="fv">{{ c.cpu_max === null || c.cpu_max === undefined ? '—' : c.cpu_max + '%' }}</span></div>
+                <div class="fn"><span class="fk">{{ t('fleet.memMax') }}</span>
+                  <span class="fv">{{ c.mem_max === null || c.mem_max === undefined ? '—' : c.mem_max + '%' }}</span></div>
+                <div class="fn"><span class="fk">{{ t('fleet.storageMax') }}</span>
+                  <span class="fv">{{ c.storage_max === null || c.storage_max === undefined ? '—' : c.storage_max + '%' }}</span></div>
+                <div class="fn"><span class="fk">{{ t('fleet.alerts') }}</span>
+                  <span class="fv" :class="{ errv: c.alert_count > 0 }">{{ c.alert_count }}</span></div>
+              </div>
+              <div class="fcard-alerts" v-if="c.alert_count">
+                <div class="fa" v-for="(a, i) in c.alerts.slice(0, 2)" :key="i">
+                  <i class="dot" :class="a.level === 'err' ? 'err' : 'warn'"></i>{{ alertKeyLabel(a.key) || a.title }}
+                </div>
+              </div>
+              <div class="fcard-alerts okline" v-else><span class="faint">{{ t('fleet.noAlerts') }}</span></div>
+              <div class="fcard-foot faint">{{ fleetAgo(c.fetched_at) }}</div>
+            </template>
+            <template v-else>
+              <div class="fcard-off">{{ t('fleet.offlineSub') }}</div>
+              <div class="fcard-err" v-if="c.error">{{ c.error }}</div>
+            </template>
+          </div>
+        </div>
+        <div class="card empty" v-else-if="fleetLoading">
+          <p>{{ t('fleet.loading') }}</p>
+        </div>
+        <div class="card empty" v-else>
+          <h3>{{ t('fleet.empty') }}</h3>
+        </div>
+      </template>
+
       <!-- ================= 概览 ================= -->
       <template v-if="view === 'dash' && servers.length">
         <!-- One server at a time: CPU, memory and load are separate cards so a
@@ -218,6 +284,33 @@
               <div class="v">{{ bootText }}</div>
               <div class="k">{{ t('dash.uptime') }}</div>
               <div class="v">{{ node ? FMT.fmtDuration(node.uptime) : '—' }}</div>
+            </div>
+            <div class="updwrap" v-if="nodes.length">
+              <template v-for="n in nodes" :key="n.node">
+                <div class="updline" v-if="nodeUpdates(n.node) && nodeUpdates(n.node).count > 0">
+                  <button class="updbadge" type="button" @click="toggleUpdateNode(n.node)">
+                    <span class="tag">{{ n.node }}</span>
+                    {{ t('upd.badge', { n: nodeUpdates(n.node).count }) }}
+                  </button>
+                  <div class="updpop" v-if="updateNode === n.node">
+                    <div class="updpop-head">
+                      <b>{{ t('upd.title') }}</b>
+                      <div class="spacer"></div>
+                      <span class="faint">{{ t('upd.note') }}</span>
+                    </div>
+                    <div class="updrow" v-for="(it, i) in nodeUpdates(n.node).items.slice(0, 30)" :key="i">
+                      <span class="mono updpkg">{{ it.package }}</span>
+                      <span class="faint updown">{{ it.old || '—' }}</span>
+                      <span class="updarrow">→</span>
+                      <span class="updnew">{{ it.new }}</span>
+                    </div>
+                    <div class="faint" v-if="nodeUpdates(n.node).count > 30">
+                      {{ t('upd.more', { n: nodeUpdates(n.node).count - 30 }) }}
+                    </div>
+                    <div class="updnote" v-if="nodeUpdates(n.node).kernel">{{ t('upd.kernel') }}</div>
+                  </div>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -337,7 +430,9 @@
                 <tr v-for="g in filteredGuests" :key="g.node + '-' + g.vmid">
                   <td class="mono">{{ g.vmid }}</td>
                   <td class="name ellipsis">
-                    <span :title="g.name">{{ g.name }}</span>
+                    <button class="gname" type="button" :title="t('detail.title')" @click="openGuest(g)">
+                      <span :title="g.name">{{ g.name }}</span>
+                    </button>
                     <span v-if="g.template" class="tag" style="margin-left:6px">{{ t('guest.template') }}</span>
                   </td>
                   <td>
@@ -480,6 +575,73 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- 备份覆盖：每台虚拟机最近一次成功备份、距今、体积与最近十次结果。
+             数据来自各存储的备份内容与 vzdump 任务记录，按需加载。 -->
+        <div class="card" style="margin-top:var(--gap)">
+          <div class="card-head">
+            <h3>{{ t('bcover.title') }}</h3>
+            <div class="spacer"></div>
+            <span class="chip" v-if="bcover && bcover.ok">{{ bcover.summary.ok }} {{ t('bcover.ok') }} · {{ bcover.summary.stale }} {{ t('bcover.stale') }} · {{ bcover.summary.none }} {{ t('bcover.none') }}</span>
+            <button class="btn sm" @click="loadBCover" :disabled="bcoverLoading">{{ t('top.refresh') }}</button>
+          </div>
+          <div class="hint" style="margin-bottom:10px">{{ t('bcover.sub') }} · {{ t('bcover.pbsHint') }}</div>
+          <div class="faint" v-if="bcoverLoading && !(bcover && bcover.guests && bcover.guests.length)">{{ t('bcover.loading') }}</div>
+          <div class="alert err" v-if="bcover && bcover.ok === false">
+            <span class="ic" v-html="ic('alert')"></span>
+            <div class="txt"><b>{{ t('bcover.error') }}</b> <span class="d">{{ bcover.error }}</span></div>
+          </div>
+          <div class="alert warn" v-if="bcover && bcover.ok && bcover.errors && bcover.errors.length">
+            <span class="ic" v-html="ic('info')"></span>
+            <div class="txt"><b>{{ t('bcover.partial') }}</b> <span class="d">{{ bcover.errors.join('; ') }}</span></div>
+          </div>
+          <div class="tscroll" v-if="bcover && bcover.guests && bcover.guests.length">
+            <table class="ttable tbcover">
+              <thead>
+                <tr>
+                  <th>{{ t('bcover.guest') }}</th>
+                  <th>{{ t('bcover.last') }}</th>
+                  <th>{{ t('bcover.age') }}</th>
+                  <th>{{ t('bcover.size') }}</th>
+                  <th>{{ t('bcover.storage') }}</th>
+                  <th>{{ t('bcover.trend') }}</th>
+                  <th>{{ t('bcover.status') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="g in bcover.guests" :key="g.vmid">
+                  <td class="name ellipsis">
+                    <span class="mono faint">{{ g.vmid }}</span> {{ g.name }}
+                    <span class="tag" style="margin-left:4px">{{ g.type === 'lxc' ? t('guest.ct') : t('guest.vm') }}</span>
+                  </td>
+                  <td class="dim">
+                    <template v-if="g.last_ok">{{ FMT.fmtDate(g.last_ok) }}</template>
+                    <span class="faint" v-else>{{ t('bcover.noneSub') }}</span>
+                  </td>
+                  <td class="dim">{{ bcoverAge(g) }}</td>
+                  <td class="dim">{{ g.last_size ? FMT.fmtBytes(g.last_size) : '—' }}</td>
+                  <td class="dim ellipsis">{{ g.last_storage || '—' }}</td>
+                  <td>
+                    <span class="bdots">
+                      <i v-for="(r, i) in g.recent.slice().reverse()" :key="i" class="bdot"
+                         :class="bcoverRunTone(r)" :title="(r.start ? FMT.fmtDate(r.start) + ' · ' : '') + bcoverRunLabel(r)"></i>
+                      <span class="faint" v-if="!g.recent.length">—</span>
+                    </span>
+                  </td>
+                  <td>
+                    <span class="state" :class="g.status === 'ok' ? 'running' : g.status === 'stale' ? 'paused' : 'stopped'">
+                      <i class="dot"></i>{{ t('bcover.' + g.status) }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="empty" v-else-if="bcover && bcover.ok && !bcoverLoading">
+            <p>{{ t('guest.empty') }}</p>
+          </div>
+          <div class="faint" v-if="!bcover && !bcoverLoading" style="font-size:12px">{{ t('bcover.sub') }}</div>
         </div>
       </template>
 
@@ -641,9 +803,59 @@
               <input class="input" type="number" v-model.number="settings.refresh" style="max-width:150px">
               <div class="hint">{{ t('set.refreshHint') }}</div>
             </div>
+            <div class="field">
+              <label>{{ t('bcover.warnDays') }}</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input class="input" type="number" min="1" max="3650" v-model.number="settings.backup_warn_days" style="max-width:150px">
+                <button class="btn sm" type="button" @click="bcoverSetWarnDays" :disabled="saving">{{ t('set.save') }}</button>
+              </div>
+              <div class="hint">{{ t('bcover.title') }}</div>
+            </div>
             <button class="btn primary" @click="saveSettings" :disabled="saving" style="margin-top:6px">
               {{ saving ? t('set.saving') : t('set.save') }}
             </button>
+          </div>
+
+          <!-- ---- maintenance windows per server ---- -->
+          <div class="card" style="margin-top:var(--gap)">
+            <div class="card-head"><h3>{{ t('mwin.title') }}</h3></div>
+            <div class="hint" style="margin-bottom:10px">{{ t('mwin.sub') }}</div>
+            <div class="faint" v-if="!servers.length">{{ t('mwin.none') }}</div>
+            <template v-for="s in servers" :key="'mw-' + s.id">
+            <div class="mwinbox" v-if="mwinDraft[s.id]">
+              <div class="mwinhead">
+                <b>{{ s.name || s.host }}</b>
+                <span class="mono faint">{{ s.host }}:{{ s.port }}</span>
+                <div class="spacer"></div>
+                <label class="switch">
+                  <input type="checkbox" v-model="mwinDraft[s.id].enabled">
+                  <span>{{ t('mwin.enabled') }}</span>
+                </label>
+              </div>
+              <div class="mwinrow">
+                <label class="mwfield">
+                  <span class="faint">{{ t('mwin.start') }}</span>
+                  <input class="input" type="time" v-model="mwinDraft[s.id].start" style="max-width:130px">
+                </label>
+                <label class="mwfield">
+                  <span class="faint">{{ t('mwin.end') }}</span>
+                  <input class="input" type="time" v-model="mwinDraft[s.id].end" style="max-width:130px">
+                </label>
+                <label class="mwfield">
+                  <span class="faint">{{ t('mwin.until') }}</span>
+                  <input class="input" type="date" v-model="mwinDraft[s.id].until" style="max-width:170px">
+                </label>
+              </div>
+              <div class="mwindays">
+                <span class="faint">{{ t('mwin.days') }}</span>
+                <button type="button" class="daybtn" v-for="d in [1,2,3,4,5,6,7]" :key="d"
+                        :class="{ on: mwinDraft[s.id].days.indexOf(d) >= 0 }"
+                        @click="toggleMwinDay(s.id, d)">{{ mwinDayLabel(d) }}</button>
+              </div>
+              <div class="faint" style="font-size:12px;margin:6px 0">{{ t('mwin.cross') }} · {{ t('mwin.daysHint') }}</div>
+              <button class="btn sm primary" @click="saveMwin(s.id)" :disabled="saving">{{ t('mwin.save') }}</button>
+            </div>
+            </template>
           </div>
 
           <div class="card" style="margin-top:var(--gap)">
@@ -1115,12 +1327,12 @@
     <div class="modal-body">
       <div class="field">
         <label>{{ t('set.name') }}</label>
-        <input class="input" v-model="serverForm.name" placeholder="Chin">
+        <input class="input" v-model="serverForm.name" placeholder="例如：办公室 PVE">
       </div>
       <div class="field">
         <label>{{ t('set.addr') }}</label>
         <div style="display:flex;gap:8px">
-          <input class="input" v-model="serverForm.host" placeholder="192.168.1.3">
+          <input class="input" v-model="serverForm.host" placeholder="例如：192.168.1.10">
           <input class="input" style="max-width:110px" v-model.number="serverForm.port" placeholder="8006">
         </div>
         <div class="hint">{{ t('set.addrHint') }}</div>
@@ -1171,6 +1383,198 @@
       <button class="btn" @click="channelForm = null">{{ t('common.cancel') }}</button>
       <div class="spacer"></div>
       <button class="btn primary" @click="saveChannel" :disabled="saving">{{ saving ? t('set.saving') : t('set.save') }}</button>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- guest detail drawer (read-only) ---------- -->
+<div class="detail-mask" v-if="detail" @click.self="closeDetail">
+  <div class="detail-panel">
+    <div class="detail-head">
+      <div class="detail-title">
+        <span class="tag">{{ detail.type === 'lxc' ? t('guest.ct') : t('guest.vm') }}</span>
+        <b class="ellipsis">{{ (detail.guest && detail.guest.name) || detail.vmid }}</b>
+        <span class="mono faint">{{ detail.vmid }}</span>
+        <span class="state" :class="(detail.guest && detail.guest.status) || 'unknown'">
+          <i class="dot"></i>{{ stateText((detail.guest && detail.guest.status) || '') }}
+        </span>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn sm" @click="loadDetail(true)" :disabled="detail.loading">{{ t('detail.refresh') }}</button>
+      <button class="icon-btn" :title="t('detail.close')" @click="closeDetail"><span v-html="ic('close')"></span></button>
+    </div>
+    <div class="detail-body">
+      <div class="detail-power" v-if="detail.guest">
+        <span class="faint">{{ detail.node }}</span>
+        <div class="spacer"></div>
+        <button class="btn sm" v-if="detail.guest.status !== 'running'" :disabled="acting === detail.vmid"
+                @click="guestAction(detail.guest, 'start')">
+          <span v-html="ic('play')"></span>{{ t('guest.start') }}
+        </button>
+        <template v-else>
+          <button class="btn sm" :disabled="acting === detail.vmid" @click="guestAction(detail.guest, 'reboot')">
+            <span v-html="ic('reboot')"></span>{{ t('guest.reboot') }}
+          </button>
+          <button class="btn sm" :disabled="acting === detail.vmid" @click="guestAction(detail.guest, 'shutdown')">
+            <span v-html="ic('power')"></span>{{ t('guest.shutdown') }}
+          </button>
+          <button class="btn sm danger" :disabled="acting === detail.vmid" @click="guestAction(detail.guest, 'stop')">
+            <span v-html="ic('square')"></span>{{ t('guest.stop') }}
+          </button>
+        </template>
+      </div>
+
+      <div class="detail-loading" v-if="detail.loading && !detail.data">{{ t('detail.loading') }}</div>
+      <div class="alert err" v-if="detail.error">
+        <span class="ic" v-html="ic('alert')"></span>
+        <div class="txt"><b>{{ t('detail.error') }}</b> <span class="d">{{ detail.error }}</span></div>
+      </div>
+
+      <template v-if="detail.data">
+        <div class="alert warn" v-if="detail.data.errors && detail.data.errors.length">
+          <span class="ic" v-html="ic('info')"></span>
+          <div class="txt"><b>{{ t('detail.partial') }}</b> <span class="d">{{ detail.data.errors.join('；') }}</span></div>
+        </div>
+        <div class="detail-updated faint">{{ t('detail.updated', { t: FMT.fmtDate(detail.data.fetched_at) }) }}</div>
+
+        <!-- time range -->
+        <div class="detail-seg">
+          <span class="faint">{{ t('detail.tf') }}</span>
+          <div class="seg">
+            <button v-for="r in detailRanges" :key="r.v" :class="{ on: detail.tf === r.v }"
+                    :disabled="detail.loading" @click="setDetailTf(r.v)">{{ r.label }}</button>
+          </div>
+        </div>
+
+        <!-- four charts -->
+        <div class="detail-charts">
+          <div class="dchart" v-for="def in detailCharts" :key="def.ref">
+            <div class="dchart-head">
+              <span class="legend" v-for="s in def.series" :key="s.key">
+                <i class="dot" :style="{ background: s.color }"></i>{{ s.label }}
+              </span>
+            </div>
+            <div class="dchart-wrap"><canvas :ref="def.ref"></canvas></div>
+            <div class="dchart-empty" v-if="!detailHasData(def)">{{ t('detail.noChartSub') }}</div>
+          </div>
+        </div>
+
+        <div class="detail-cols">
+          <div class="detail-card">
+            <h4>{{ t('detail.config') }}</h4>
+            <template v-if="detail.data.config">
+              <div class="kv">
+                <div class="k">{{ t('detail.cores') }}</div><div class="v">{{ detailCf('cores') }}</div>
+                <template v-if="detail.type === 'qemu'">
+                  <div class="k">{{ t('detail.sockets') }}</div><div class="v">{{ detailCf('sockets') }}</div>
+                  <div class="k">{{ t('detail.cpuType') }}</div><div class="v mono">{{ detailCf('cpu_type') }}</div>
+                  <div class="k">{{ t('detail.machine') }}</div><div class="v mono">{{ detailCf('machine') }}</div>
+                  <div class="k">{{ t('detail.bios') }}</div><div class="v mono">{{ detailCf('bios') }}</div>
+                  <div class="k">{{ t('detail.vga') }}</div><div class="v mono">{{ detailCf('vga') }}</div>
+                  <div class="k">{{ t('detail.scsihw') }}</div><div class="v mono">{{ detailCf('scsihw') }}</div>
+                  <div class="k">{{ t('detail.agent') }}</div><div class="v mono">{{ detailCf('agent') }}</div>
+                </template>
+                <template v-else>
+                  <div class="k">{{ t('detail.arch') }}</div><div class="v mono">{{ detailCf('arch') }}</div>
+                  <div class="k">{{ t('detail.swap') }}</div><div class="v">{{ detail.data.config.swap_mb !== null && detail.data.config.swap_mb !== undefined ? detail.data.config.swap_mb + ' MB' : '—' }}</div>
+                  <div class="k">{{ t('detail.unprivileged') }}</div><div class="v">{{ detailCf('unprivileged') }}</div>
+                </template>
+                <div class="k">{{ t('detail.memory') }}</div>
+                <div class="v">{{ detail.data.config.memory_mb ? detail.data.config.memory_mb + ' MB' : '—' }}</div>
+                <div class="k">{{ t('detail.ostype') }}</div><div class="v">{{ detailCf('ostype') }}</div>
+                <div class="k">{{ t('detail.onboot') }}</div><div class="v">{{ detailCf('onboot') }}</div>
+                <div class="k">{{ t('detail.startup') }}</div><div class="v mono">{{ detailCf('startup') }}</div>
+                <div class="k">{{ t('detail.tags') }}</div><div class="v">{{ detailCf('tags') }}</div>
+              </div>
+              <div class="dsub" v-if="detail.data.config.disks && detail.data.config.disks.length">
+                <div class="faint dsub-h">{{ t('detail.disks') }}</div>
+                <div class="ddisk" v-for="dk in detail.data.config.disks" :key="dk.key">
+                  <span class="tag">{{ dk.key }}</span>
+                  <span class="mono ellipsis" :title="dk.volume">{{ dk.volume }}</span>
+                  <span class="faint">{{ dk.size }}</span>
+                </div>
+              </div>
+              <div class="dsub" v-if="detail.data.config.nets && detail.data.config.nets.length">
+                <div class="faint dsub-h">{{ t('detail.nets') }}</div>
+                <div class="ddisk" v-for="nw in detail.data.config.nets" :key="nw.key">
+                  <span class="tag">{{ nw.key }}</span>
+                  <span class="mono">{{ nw.model }}</span>
+                  <span class="faint mono">{{ nw.mac }}</span>
+                  <span class="faint" v-if="nw.bridge">→ {{ nw.bridge }}<template v-if="nw.tag"> · VLAN {{ nw.tag }}</template></span>
+                </div>
+              </div>
+            </template>
+            <div class="faint" v-else>{{ t('detail.noDataNow') }}</div>
+          </div>
+
+          <div class="detail-card">
+            <h4>{{ t('detail.backup') }}</h4>
+            <template v-if="detail.data.backups">
+              <template v-if="detailLatestBackup()">
+                <div class="kv">
+                  <div class="k">{{ t('detail.lastResult') }}</div>
+                  <div class="v">
+                    <span class="state" :class="detailLatestBackup().ok ? (detailLatestBackup().warn ? 'paused' : 'running') : (detailLatestBackup().status ? 'unknown' : 'paused')">
+                      <i class="dot"></i>{{ !detailLatestBackup().status ? t('detail.backupRunning') : detailLatestBackup().ok ? (detailLatestBackup().warn ? t('detail.backupWarn') : t('detail.backupOk')) : t('detail.backupFail') }}
+                    </span>
+                    <span class="faint" style="margin-left:6px">{{ FMT.fmtDate(detailLatestBackup().start) }}</span>
+                  </div>
+                  <div class="k">{{ t('detail.lastBackup') }}</div>
+                  <div class="v">
+                    <template v-if="detailLatestOkBackup()">{{ FMT.fmtDate(detailLatestOkBackup().end || detailLatestOkBackup().start) }}</template>
+                    <span class="faint" v-else>{{ t('detail.neverBackup') }}</span>
+                  </div>
+                </div>
+              </template>
+              <div class="faint" v-else>{{ t('detail.neverBackup') }}</div>
+            </template>
+            <div class="faint" v-else>{{ t('detail.noDataNow') }}</div>
+
+            <h4 style="margin-top:16px">{{ t('detail.snapshots') }}</h4>
+            <template v-if="detail.data.snapshots">
+              <div class="tscroll" v-if="detail.data.snapshots.length">
+                <table class="ttable tsnap">
+                  <thead><tr><th>{{ t('detail.snapName') }}</th><th>{{ t('detail.snapTime') }}</th><th>{{ t('detail.snapMem') }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="sn in detail.data.snapshots" :key="sn.name">
+                      <td class="ellipsis" :title="sn.name">{{ sn.name }}</td>
+                      <td class="dim">{{ FMT.fmtDate(sn.time) }}</td>
+                      <td><span class="tag" :class="{ on: sn.vmstate }">{{ sn.vmstate ? t('detail.snapMemYes') : t('detail.snapMemNo') }}</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="faint" v-else>{{ t('detail.noSnaps') }}</div>
+            </template>
+            <div class="faint" v-else>{{ t('detail.noDataNow') }}</div>
+          </div>
+
+          <div class="detail-card detail-wide">
+            <h4>{{ t('detail.tasks') }}</h4>
+            <template v-if="detail.data.tasks">
+              <div class="tscroll" v-if="detail.data.tasks.length">
+                <table class="ttable ttasks">
+                  <thead><tr><th>{{ t('detail.taskType') }}</th><th>{{ t('task.object') }}</th><th>{{ t('detail.taskResult') }}</th><th>{{ t('detail.taskStart') }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(tk, i) in detail.data.tasks.slice(0, 10)" :key="i">
+                      <td>{{ taskLabel(tk.type) }}</td>
+                      <td class="mono">{{ tk.id || '—' }}</td>
+                      <td>
+                        <span class="state" :class="detailTaskTone(tk) === 'ok' ? 'running' : detailTaskTone(tk) === 'err' ? 'unknown' : 'paused'">
+                          <i class="dot"></i>{{ taskStateText(tk) }}
+                        </span>
+                      </td>
+                      <td class="dim">{{ FMT.fmtAgo(tk.starttime) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="faint" v-else>{{ t('detail.noTasks') }}</div>
+            </template>
+            <div class="faint" v-else>{{ t('detail.noDataNow') }}</div>
+          </div>
+        </div>
+      </template>
     </div>
   </div>
 </div>
@@ -1244,11 +1648,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.21"></script>
-<script src="./js/util.js?v=26.12.21"></script>
-<script src="./js/charts.js?v=26.12.21"></script>
-<script src="./js/api.js?v=26.12.21"></script>
-<script src="./js/md.js?v=26.12.21"></script>
-<script src="./js/app.js?v=26.12.21"></script>
+<script src="./js/i18n.js?v=26.12.23"></script>
+<script src="./js/util.js?v=26.12.23"></script>
+<script src="./js/charts.js?v=26.12.23"></script>
+<script src="./js/api.js?v=26.12.23"></script>
+<script src="./js/md.js?v=26.12.23"></script>
+<script src="./js/app.js?v=26.12.23"></script>
 </body>
 </html>

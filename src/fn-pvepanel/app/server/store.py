@@ -53,6 +53,7 @@ DEFAULTS = {
         "sub_due": True,
         "auth_failed": True,
         "update_available": True,
+        "alert_recovered": True,
     },
     "load_warn": 0.85,
     "mem_warn": 90,
@@ -85,6 +86,11 @@ DEFAULTS = {
     "auto_backup_enabled": False,
     "auto_backup_interval_hours": 24,
     "auto_backup_retention_days": 7,
+    # 备份覆盖：最近一次成功备份超过这么多天算「过期」。
+    "backup_warn_days": 7,
+    # 维护窗口：{server_id: {enabled, start, end, days, until}}。窗口内这台
+    # 服务器的推送全部静默，面板上的告警照常显示。
+    "maintenance_windows": {},
 }
 
 SERVER_DEFAULTS = {
@@ -121,6 +127,118 @@ def ignored_alerts_map(raw):
                 clean.append(k)
         if clean:
             out[sid] = clean
+    return out
+
+
+def _valid_hhmm(value):
+    """Return a zero-padded HH:MM string, or '' when the value is not a time."""
+    text = str(value or "").strip()
+    if ":" not in text:
+        return ""
+    try:
+        hour, minute = text.split(":", 1)
+        hour, minute = int(hour), int(minute)
+    except (TypeError, ValueError):
+        return ""
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return ""
+    return "%02d:%02d" % (hour, minute)
+
+
+def maintenance_windows_map(raw):
+    """Normalise the per-server maintenance window map.
+
+    A malformed entry is dropped instead of guessed: a wrong window could
+    silence real alerts, and silently turning a typo into "all day" would be
+    the worst possible repair. days use ISO weekday numbers (Monday=1).
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for sid, win in raw.items():
+        sid = str(sid or "").strip()
+        if not sid or not isinstance(win, dict):
+            continue
+        start = _valid_hhmm(win.get("start"))
+        end = _valid_hhmm(win.get("end"))
+        if not start or not end:
+            continue
+        days = []
+        for d in win.get("days") if isinstance(win.get("days"), (list, tuple)) else []:
+            try:
+                d = int(d)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= d <= 7 and d not in days:
+                days.append(d)
+        days.sort()
+        if not days:
+            continue
+        until = str(win.get("until") or "").strip()
+        if until:
+            try:
+                time.strptime(until, "%Y-%m-%d")
+            except ValueError:
+                until = ""
+        out[sid] = {
+            "enabled": bool(win.get("enabled")),
+            "start": start, "end": end, "days": days, "until": until,
+        }
+    return out
+
+
+def _minutes_of(hhmm):
+    hour, minute = hhmm.split(":", 1)
+    return int(hour) * 60 + int(minute)
+
+
+def maintenance_active(win, now=None):
+    """True when `now` (local time) falls inside an enabled maintenance window.
+
+    Windows that cross midnight belong to the day they start on: 23:00-01:00
+    on Friday means Friday 23:00 through Saturday 01:00. `until` is inclusive
+    through the end of that local calendar day.
+    """
+    if not isinstance(win, dict) or not win.get("enabled"):
+        return False
+    start = _valid_hhmm(win.get("start"))
+    end = _valid_hhmm(win.get("end"))
+    if not start or not end:
+        return False
+    days = set()
+    for d in win.get("days") or []:
+        try:
+            days.add(int(d))
+        except (TypeError, ValueError):
+            pass
+    if not days:
+        return False
+    tm = time.localtime(now) if now is not None else time.localtime()
+    until = str(win.get("until") or "").strip()
+    if until:
+        today = time.strftime("%Y-%m-%d", tm)
+        if today > until:
+            return False
+    weekday = tm.tm_wday + 1
+    hm = tm.tm_hour * 60 + tm.tm_min
+    s, e = _minutes_of(start), _minutes_of(end)
+    if s == e:
+        return weekday in days
+    if s < e:
+        return weekday in days and s <= hm < e
+    prev = 7 if weekday == 1 else weekday - 1
+    return (weekday in days and hm >= s) or (prev in days and hm < e)
+
+
+def maintenance_status(cfg, sid, now=None):
+    """What the dashboard banner needs: whether it is active and when it ends."""
+    wins = maintenance_windows_map((cfg or {}).get("maintenance_windows"))
+    win = wins.get(str(sid or "")) or {}
+    active = maintenance_active(win, now=now)
+    out = {"active": active, "start": win.get("start") or "",
+           "end": win.get("end") or "", "until": win.get("until") or ""}
+    if active and win:
+        out["ends"] = win.get("end") or ""
     return out
 
 
@@ -208,6 +326,8 @@ class Store:
                 merged.update(self._cfg.get(key) or {})
                 out[key] = merged
             out["ignored_alerts"] = ignored_alerts_map(self._cfg.get("ignored_alerts"))
+            out["maintenance_windows"] = maintenance_windows_map(
+                self._cfg.get("maintenance_windows"))
             return out
 
     def update(self, patch):
@@ -231,6 +351,9 @@ class Store:
                     # 逐键合并会让「恢复」永远删不掉条目。
                     self._cfg["ignored_alerts"] = ignored_alerts_map(v)
                     continue
+                if k == "maintenance_windows":
+                    self._cfg["maintenance_windows"] = maintenance_windows_map(v)
+                    continue
                 if k in ("refresh", "timeframe"):
                     if k == "refresh":
                         try:
@@ -247,7 +370,8 @@ class Store:
                         continue
                 elif k in ("notify_enabled", "update_check", "auto_backup_enabled"):
                     v = bool(v)
-                elif k in ("auto_backup_interval_hours", "auto_backup_retention_days"):
+                elif k in ("auto_backup_interval_hours", "auto_backup_retention_days",
+                           "backup_warn_days"):
                     try:
                         v = max(1, int(v))
                     except (TypeError, ValueError):

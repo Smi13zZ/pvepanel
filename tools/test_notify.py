@@ -743,7 +743,7 @@ def unit_meta(rep):
     rep.eq("中文标签", zh["bark"]["labels"]["key"], "设备 Key")
     rep.eq("英文标签", en["bark"]["labels"]["key"], "Device key")
     rep.eq("双语表同时下发", zh["bark"]["labels_i18n"]["key"]["en"], "Device key")
-    rep.eq("事件清单 12 条", len(notify.EVENTS), 12)
+    rep.eq("事件清单 13 条", len(notify.EVENTS), 13)
     rep.check("事件双语", all(set(v) >= {"zh", "en", "level"} for v in notify.EVENTS.values()))
     # event_list 是事件开关那一列的唯一来源；每个键都要有可显示的名字。
     listed = notify.event_list("zh")

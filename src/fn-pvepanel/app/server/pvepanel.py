@@ -424,6 +424,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self._update_status())
         if path == "/api/storage":
             return self._json(self._storage_report())
+        if path == "/api/fleet":
+            return self._json(self._fleet())
+        if path == "/api/guest/detail":
+            return self._json(self._guest_detail(query))
+        if path == "/api/backup/coverage":
+            sid = (query.get("server") or [None])[0]
+            return self._json(self._backup_coverage(sid))
         if path == "/api/backup/status":
             return self._json(self._backup_status())
         if path == "/api/backup/export":
@@ -651,6 +658,61 @@ class Handler(BaseHTTPRequestHandler):
         st.reset_cache()
         return {"ok": True, "upid": upid, "action": action}
 
+    # ---------------- read-only enhancements ----------------
+
+    def _fleet(self):
+        """One read-only card per server for the fleet overview page.
+
+        Each card is a slim collection (no RRD, disks or SMART) done in
+        parallel across servers and cached briefly. A server that is offline
+        becomes a card with online=false, never an error that takes the whole
+        page down.
+        """
+        cards = COLLECT.fleet_cards(STORE.servers())
+        return {"ok": True, "cards": cards, "fetched_at": int(time.time())}
+
+    def _guest_detail(self, query):
+        """Read-only detail for one guest. Query: server, node, type, vmid, tf."""
+        sid = (query.get("server") or [None])[0]
+        node = str((query.get("node") or [""])[0] or "").strip()
+        kind = str((query.get("type") or ["qemu"])[0] or "qemu").strip().lower()
+        tf = str((query.get("tf") or ["hour"])[0] or "hour").strip().lower()
+        force = str((query.get("force") or ["0"])[0] or "0") in ("1", "true")
+        try:
+            vmid = int(str((query.get("vmid") or [""])[0]))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "缺少 vmid"}
+        if not node or kind not in ("qemu", "lxc"):
+            return {"ok": False, "error": "缺少 node 或 type"}
+        rec = STORE.server(sid) if sid else STORE.active_server()
+        if rec is None:
+            return {"ok": False, "error": "未配置服务器"}
+        try:
+            out = COLLECT.guest_detail(rec, node, kind, vmid, timeframe=tf, force=force)
+        except pveclient.PVEUnauthorized as e:
+            COLLECT.invalidate(rec.get("id"))
+            return {"ok": False, "error": str(e)}
+        except pveclient.PVEError as e:
+            return {"ok": False, "error": str(e)}
+        out = dict(out or {})
+        out["server"] = rec.get("id")
+        return out
+
+    def _backup_coverage(self, sid):
+        """Per-guest backup coverage for the active (or named) server."""
+        rec = STORE.server(sid) if sid else STORE.active_server()
+        if rec is None:
+            return {"ok": False, "error": "未配置服务器", "guests": [],
+                    "summary": {"ok": 0, "stale": 0, "none": 0}, "errors": []}
+        try:
+            out = COLLECT.backup_coverage_for(rec)
+        except Exception as e:  # noqa: BLE001 - the page must still render
+            return {"ok": False, "error": str(e), "guests": [],
+                    "summary": {"ok": 0, "stale": 0, "none": 0}, "errors": []}
+        out = dict(out or {})
+        out["server"] = rec.get("id")
+        return out
+
     def _diagnose(self, sid):
         """Split "can I reach it", "is it really PVE", "is the token good" and
         "are the ACLs right" into separate answers - 401 and 403 need different
@@ -681,7 +743,8 @@ class Handler(BaseHTTPRequestHandler):
             pr = client.probe()
             out["steps"].append({"name": "认证域", "ok": True,
                                  "detail": "可访问认证域：%s（%d ms）" % (
-                                     ", ".join(pr["domains"]) or "无", pr["latency_ms"])})
+                                     ", ".join(str(d) for d in (pr.get("domains") or [])
+                                               if d) or "无", pr["latency_ms"])})
         except pveclient.PVEError as e:
             out["steps"].append({"name": "认证域", "ok": False, "detail": str(e)})
         if not rec.get("token"):

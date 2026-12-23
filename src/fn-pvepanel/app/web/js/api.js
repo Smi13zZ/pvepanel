@@ -124,6 +124,14 @@
     },
 
     backupStatus: function () { return req("./api/backup/status"); },
+    fleet: function () { return req("./api/fleet"); },
+    guestDetail: function (q) {
+      return req("./api/guest/detail?" + q, { timeout: 30000 });
+    },
+    backupCoverage: function (server) {
+      return req("./api/backup/coverage" + (server ? "?server=" + encodeURIComponent(server) : ""),
+                 { timeout: 60000 });
+    },
     backupExport: function () { return download("./api/backup/export", "pvepanel-backup.json"); },
     backupToFolder: function () { return post("./api/backup/to-folder", {}); },
     backupRun: function () { return post("./api/backup/run", {}); },

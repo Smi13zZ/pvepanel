@@ -77,6 +77,68 @@
   const NOTIFY_LOG_ROWS = 5;
   const NOTIFY_LOG_GAP = 8;
 
+  /* Guest detail charts. The existing LineChart expects percentage-like values
+     normalized to 1 for axis scaling; throughput comes in bytes per second, so
+     it gets its own scale formatter and normalizes each point to a 0..1 share
+     of the window peak before handing data to the shared chart. */
+  const DETAIL_RANGES = [
+    { v: "hour", label: "common.hour" }, { v: "day", label: "common.day" },
+    { v: "week", label: "common.week" }, { v: "month", label: "common.month" },
+    { v: "year", label: "common.year" },
+  ];
+
+  function fmtBps(v) {
+    const n = Number(v) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + " MB/s";
+    if (n >= 1024) return (n / 1024).toFixed(n >= 10240 ? 0 : 1) + " KB/s";
+    return Math.round(n) + " B/s";
+  }
+
+  function fmtRateAxis(v) {
+    if (v >= 1048576) return (v / 1048576).toFixed(v >= 10485760 ? 0 : 1) + "M";
+    if (v >= 1024) return (v / 1024).toFixed(v >= 10240 ? 0 : 1) + "K";
+    return String(Math.round(v));
+  }
+
+  function paintDetailChart(chart, pts, def, tf) {
+    // LineChart scales the axis to the peak value, then draws v/top. Percent
+    // series are already 0..100, so divide by 100 and keep the axis formatter.
+    // Throughput is in bytes/s: normalise to the window peak and format the
+    // axis back. Series that share a unit share one peak, so two lines on one
+    // chart stay comparable.
+    let peak = 0;
+    if (!def.bytes) {
+      peak = 100;
+    } else {
+      pts.forEach(function (p) {
+        def.series.forEach(function (s) {
+          const v = Number(p[s.key]);
+          if (isFinite(v) && v > peak) peak = v;
+        });
+      });
+      peak = peak || 1;
+    }
+    let hasData = false;
+    const scaled = pts.map(function (p) {
+      const row = { time: p.time };
+      def.series.forEach(function (s) {
+        const v = Number(p[s.key]);
+        if (p[s.key] === null || p[s.key] === undefined || !isFinite(v)) return;
+        row[s.key] = def.bytes ? v / peak : v / 100;
+        hasData = true;
+      });
+      return row;
+    });
+    const series = def.series.map(function (s) {
+      return { key: s.key, label: s.label, color: s.color };
+    });
+    const fmt = def.bytes
+      ? function (v) { return fmtRateAxis(v * peak); }
+      : function (v) { return (v * 100).toFixed(v < 0.1 ? 2 : 1) + "%"; };
+    chart.setData(scaled, series, fmt, tf,
+                  hasData ? "" : t("detail.noData"));
+  }
+
   const app = createApp({
     data() {
       return {
@@ -98,7 +160,7 @@
         updateTokenSaving: false, updateProxySaving: false,
         snapshot: null,
         FMT: window.FMT,
-        toasts: [], diag: {}, logLines: [],
+        toasts: [], diag: {}, logLines: [], diagnosing: false,
         lastError: "", errorAt: 0,
         gfilter: "all", gsearch: "",
         acting: null, testingServer: null,
@@ -171,6 +233,26 @@
                    updates_keep: 2, current_version: "" },
         storageLoading: false,
         storageBusy: "",
+
+        // ---- fleet (read-only overview across all servers) ----
+        fleet: { cards: [], fetched_at: 0 },
+        fleetLoading: false,
+        fleetLoaded: false,
+
+        // ---- guest detail drawer ----
+        // detail: { guest, node, type, vmid, data, loading, error, tf }
+        detail: null,
+        detailTf: "hour",
+
+        // ---- backup coverage ----
+        bcover: null,
+        bcoverLoading: false,
+
+        // ---- package updates popover ----
+        updateNode: null,
+
+        // ---- maintenance window drafts, keyed by server id ----
+        mwinDraft: {},
       };
     },
 
@@ -178,6 +260,7 @@
       navItems() {
         return [
           { id: "dash", key: "nav.dash", icon: "dash" },
+          { id: "fleet", key: "nav.fleet", icon: "server" },
           { id: "guests", key: "nav.guests", icon: "server" },
           { id: "storage", key: "nav.storage", icon: "storage" },
           { id: "disks", key: "nav.disks", icon: "disk" },
@@ -494,6 +577,29 @@
       isMobile() {
         return typeof window !== "undefined" && window.innerWidth <= 900;
       },
+      detailRanges() {
+        return DETAIL_RANGES.map(function (r) { return { v: r.v, label: t(r.label) }; });
+      },
+      detailCharts() {
+        // Colours read at render time so a theme switch repaints correctly.
+        const lang = this.lang; // register dependency so a language switch repaints labels
+        const blue = (window.CHART && CHART.cssVar("--accent-bar", "#2563eb")) || "#2563eb";
+        const amber = (window.CHART && CHART.cssVar("--ul", "#d97706")) || "#d97706";
+        const green = "#16a34a";
+        const violet = "#8b5cf6";
+        return [
+          { ref: "dChartCpu", bytes: false,
+            series: [{ key: "cpu", label: t("detail.cpu"), color: blue }] },
+          { ref: "dChartMem", bytes: false,
+            series: [{ key: "mem_pct", label: t("detail.mem"), color: amber }] },
+          { ref: "dChartDisk", bytes: true,
+            series: [{ key: "diskread", label: t("detail.diskread"), color: green },
+                     { key: "diskwrite", label: t("detail.diskwrite"), color: amber }] },
+          { ref: "dChartNet", bytes: true,
+            series: [{ key: "netin", label: t("detail.netin"), color: violet },
+                     { key: "netout", label: t("detail.netout"), color: green }] },
+        ];
+      },
     },
 
     methods: {
@@ -593,6 +699,323 @@
         }
         if (id === "dash") this.$nextTick(this.drawNodeChart);
         if (id === "storage") this.$nextTick(this.drawRings);
+        if (id === "fleet") this.loadFleet();
+        if (id === "disks") this.loadBCover();
+      },
+
+      // ---- fleet ----
+      async loadFleet(silent) {
+        if (!silent) this.fleetLoading = true;
+        try {
+          const r = await API.fleet();
+          if (this.view !== "fleet") return;
+          this.fleet = r;
+          this.fleetLoaded = true;
+        } catch (e) {
+          if (!silent) this.toast(this.errText(e, "nav.fleet"), "err");
+        } finally {
+          this.fleetLoading = false;
+        }
+      },
+
+      async openFleetCard(card) {
+        if (!card || !card.id) return;
+        if (card.id !== this.activeId) {
+          this.activeId = card.id;
+          try { await API.setActive(card.id); } catch (e) { /* switch below re-reads */ }
+          this.snapshot = null;
+        }
+        this.go("dash");
+        this.refresh(true);
+      },
+
+      fleetAgo(ts) {
+        if (!ts) return t("fleet.never");
+        return t("fleet.lastOk", { t: window.FMT.fmtAgo(ts) });
+      },
+
+      // ---- guest detail ----
+      // Read-only drawer. Opening it never touches the main poll: the data is
+      // fetched once on open, on an explicit refresh, or when the range changes.
+      async openGuest(g) {
+        if (!g) return;
+        this.detail = {
+          guest: g, node: g.node, type: g.type || "qemu", vmid: g.vmid,
+          tf: this.detailTf || "hour", data: null, loading: true, error: "",
+        };
+        await this.loadDetail();
+      },
+
+      async loadDetail(force) {
+        const d = this.detail;
+        if (!d) return;
+        const seq = (this._detailSeq || 0) + 1;
+        this._detailSeq = seq;
+        d.loading = true;
+        d.error = "";
+        const q = [
+          "server=" + encodeURIComponent(this.activeId || ""),
+          "node=" + encodeURIComponent(d.node || ""),
+          "type=" + encodeURIComponent(d.type || "qemu"),
+          "vmid=" + encodeURIComponent(d.vmid),
+          "tf=" + encodeURIComponent(d.tf || "hour"),
+        ];
+        if (force) q.push("force=1");
+        try {
+          const r = await API.guestDetail(q.join("&"));
+          // Ignore an answer for a drawer that has been closed, switched, or
+          // superseded by a newer request (e.g. a fast range change).
+          if (this.detail !== d || this._detailSeq !== seq) return;
+          if (r && r.ok === false) {
+            d.error = r.error || t("detail.error");
+            d.data = null;
+          } else {
+            d.data = r;
+          }
+        } catch (e) {
+          if (this.detail === d && this._detailSeq === seq) d.error = String(e.message || e);
+        } finally {
+          if (this.detail === d && this._detailSeq === seq) {
+            d.loading = false;
+            this.drawDetailCharts();
+          }
+        }
+      },
+
+      closeDetail() {
+        this.detail = null;
+      },
+
+      async setDetailTf(tf) {
+        if (!this.detail) return;
+        this.detailTf = tf;
+        this.detail.tf = tf;
+        await this.loadDetail(false);
+      },
+
+      detailRrd(keys) {
+        const d = this.detail;
+        if (!d || !d.data || !Array.isArray(d.data.rrd)) return [];
+        const list = Array.isArray(keys) ? keys : [keys];
+        return d.data.rrd.filter(function (p) {
+          return list.some(function (k) {
+            const v = p[k];
+            return v !== null && v !== undefined && isFinite(Number(v));
+          });
+        });
+      },
+
+      detailHasData(def) {
+        const keys = def.series.map(function (s) { return s.key; });
+        return this.detailRrd(keys).length > 0;
+      },
+
+      drawDetailCharts() {
+        const d = this.detail;
+        if (!d || !d.data) return;
+        this.$nextTick(() => {
+          const self = this;
+          const defs = this.detailCharts;
+          defs.forEach(function (def) {
+            const el = self.$refs[def.ref];
+            const canvas = Array.isArray(el) ? el[0] : el;
+            if (!canvas || !canvas.isConnected) return;
+            if (!self._detailCharts) self._detailCharts = {};
+            let chart = self._detailCharts[def.ref];
+            if (!chart || chart.canvas !== canvas) {
+              chart = new CHART.LineChart(canvas);
+              self._detailCharts[def.ref] = chart;
+            }
+            const keys = def.series.map(function (s) { return s.key; });
+            paintDetailChart(chart, self.priceKeyPoints(self.detailRrd(keys)), def, d.tf);
+          });
+        });
+      },
+
+      // RRD gives cumulative byte counters for disk/network. The curve a person
+      // reads is throughput: the delta between samples divided by elapsed time.
+      // Counters reset when the guest restarts; a negative delta becomes 0
+      // rather than a downward spike.
+      priceKeyPoints(pts) {
+        const out = [];
+        for (let i = 0; i < pts.length; i++) {
+          const cur = pts[i];
+          const prev = out.length ? pts[i - 1] : null;
+          const row = { time: cur.time };
+          ["cpu", "mem_pct"].forEach(function (k) {
+            if (cur[k] !== null && cur[k] !== undefined) row[k] = cur[k];
+          });
+          ["diskread", "diskwrite", "netin", "netout"].forEach(function (k) {
+            let v = cur[k];
+            if (v === null || v === undefined) return;
+            if (prev && prev[k] !== null && prev[k] !== undefined) {
+              const dt = Number(cur.time) - Number(prev.time);
+              const dv = Number(v) - Number(prev[k]);
+              row[k] = dt > 0 && dv >= 0 ? dv / dt : 0;
+            } else {
+              row[k] = 0;
+            }
+          });
+          out.push(row);
+        }
+        return out;
+      },
+
+      detailCf(key) {
+        const cfg = this.detail && this.detail.data && this.detail.data.config;
+        if (!cfg) return "—";
+        let v = cfg[key];
+        if (v === null || v === undefined || v === "") return "—";
+        if (v === true) return t("detail.yes");
+        if (v === false) return t("detail.no");
+        return String(v);
+      },
+
+      backupTone(b) {
+        if (!b) return "";
+        if (!b.status) return "run";
+        return b.ok ? (b.warn ? "warn" : "ok") : "fail";
+      },
+
+      detailTaskTone(tk) {
+        const st = window.FMT.taskState(tk);
+        return st.tone;
+      },
+
+      detailLatestBackup() {
+        const arr = (this.detail && this.detail.data && this.detail.data.backups) || [];
+        return arr.length ? arr[0] : null;
+      },
+
+      detailLatestOkBackup() {
+        const arr = (this.detail && this.detail.data && this.detail.data.backups) || [];
+        for (let i = 0; i < arr.length; i++) if (arr[i].ok) return arr[i];
+        return null;
+      },
+
+      // ---- backup coverage ----
+      async loadBCover() {
+        // A second call for a different server (or a deep link that fires
+        // before bootstrap has the activeId) must not be dropped just because
+        // an earlier request is still in flight: the sequence guard below
+        // discards the stale answer instead.
+        if (this.bcoverLoading && this._bcoverWant === this.activeId) return;
+        this.bcoverLoading = true;
+        const seq = (this._bcoverSeq || 0) + 1;
+        this._bcoverSeq = seq;
+        const want = this.activeId;
+        this._bcoverWant = want;
+        try {
+          const r = await API.backupCoverage(want);
+          // A late answer for a server we already switched away from must not
+          // repaint the new server's page with the old one's backups.
+          if (this._bcoverSeq !== seq || want !== this.activeId || this.view !== "disks") return;
+          this.bcover = r;
+        } catch (e) {
+          if (this._bcoverSeq !== seq || want !== this.activeId || this.view !== "disks") return;
+          this.bcover = { ok: false, error: String(e.message || e), guests: [], summary: {} };
+        } finally {
+          if (this._bcoverSeq === seq) { this.bcoverLoading = false; this._bcoverWant = null; }
+        }
+      },
+
+      bcoverTone(g) {
+        return g.status === "ok" ? "running" : g.status === "stale" ? "paused" : "stopped";
+      },
+
+      bcoverAge(g) {
+        if (!g || !g.last_ok) return "—";
+        if (g.age_days === 0) return t("bcover.today");
+        return t("bcover.days", { n: g.age_days });
+      },
+
+      bcoverRunTone(r) {
+        if (!r.status) return "run";
+        return r.ok ? (r.warn ? "warn" : "ok") : "fail";
+      },
+
+      bcoverRunLabel(r) {
+        if (!r.status) return t("bcover.taskRun");
+        if (r.ok && r.warn) return t("bcover.taskWarn");
+        return r.ok ? t("bcover.taskOk") : t("bcover.taskFail");
+      },
+
+      bcoverSetWarnDays() {
+        const n = Math.max(1, Math.min(3650, Number(this.settings.backup_warn_days) || 7));
+        this.settings.backup_warn_days = n;
+        this.saveSettings({ backup_warn_days: n }).then(() => this.loadBCover());
+      },
+
+      // ---- node package updates ----
+      toggleUpdateNode(node) {
+        this.updateNode = this.updateNode === node ? null : node;
+      },
+
+      nodeUpdates(node) {
+        const u = (this.snapshot && this.snapshot.updates) || {};
+        return u[node] || null;
+      },
+
+      // ---- maintenance windows ----
+      ensureMwinDrafts() {
+        const all = (this.settings && this.settings.maintenance_windows) || {};
+        const out = {};
+        const self = this;
+        this.servers.forEach(function (s) {
+          const w = all[s.id] || {};
+          out[s.id] = {
+            enabled: !!w.enabled,
+            start: w.start || "23:00", end: w.end || "01:00",
+            days: Array.isArray(w.days) && w.days.length ? w.days.slice() : [1, 2, 3, 4, 5, 6, 7],
+            until: w.until || "",
+          };
+        });
+        this.mwinDraft = out;
+      },
+
+      toggleMwinDay(sid, day) {
+        const w = this.mwinDraft[sid];
+        if (!w) return;
+        const i = w.days.indexOf(day);
+        if (i >= 0) w.days.splice(i, 1);
+        else w.days.push(day);
+        w.days.sort();
+      },
+
+      async saveMwin(sid) {
+        const w = this.mwinDraft[sid];
+        if (!w) return;
+        const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
+        if (!hm.test(w.start) || !hm.test(w.end)) {
+          this.toast(t("mwin.badTime"), "err");
+          return;
+        }
+        if (!w.days.length) {
+          this.toast(t("mwin.needDay"), "err");
+          return;
+        }
+        const all = Object.assign({}, this.settings.maintenance_windows || {});
+        all[sid] = { enabled: !!w.enabled, start: w.start, end: w.end,
+                     days: w.days.slice(), until: w.until || "" };
+        this.saving = true;
+        try {
+          const r = await API.saveSettings({ maintenance_windows: all });
+          this.settings = Object.assign(this.settings, r.settings || {});
+          this.ensureMwinDrafts();
+          this.toast(t("mwin.saved"));
+          this.refresh(false);
+        } catch (e) {
+          this.toast(this.errText(e, "mwin.title"), "err");
+        } finally {
+          this.saving = false;
+        }
+      },
+
+      mwinDayLabel(d) { return t("mwin.day." + d); },
+
+      mwinBannerText() {
+        const m = (this.snapshot && this.snapshot.maintenance) || {};
+        return t("mwin.banner", { t: m.ends || m.end || "—" });
       },
 
       setTaskTab(id) {
@@ -698,6 +1121,7 @@
           this.updateToken = (r.settings && r.settings.update_token) || "";
           this.servers = r.servers || [];
           this.activeId = (r.settings && r.settings.active) || (this.servers[0] && this.servers[0].id) || "";
+          this.ensureMwinDrafts();
           if (r.notify) this.notify = r.notify;
           if (r.update) this.updateInfo = r.update;
           this.applySnapshot(r.snapshot);
@@ -706,6 +1130,11 @@
           // data but never touched the canvas, so the chart stayed blank until
           // something else (a timeframe click, a resize) happened to redraw it.
           this.$nextTick(() => { this.drawNodeChart(); this.drawRings(); });
+          // Deep links (?view=disks / ?view=fleet) load their data here: the
+          // early call in mounted() ran before bootstrap had an activeId to
+          // ask for, and must not be the only one.
+          if (this.view === "fleet") this.loadFleet();
+          if (this.view === "disks") this.loadBCover();
         } catch (e) {
           this.quietPollError(e);
           this.loaded = true;
@@ -765,6 +1194,12 @@
         }
         const prevLen = this.tasks.length;
         this.snapshot = snap;
+        if (this.detail && snap.guests) {
+          const fresh = snap.guests.find((x) => x.node === this.detail.node &&
+                                               x.vmid === this.detail.vmid &&
+                                               x.type === this.detail.type);
+          if (fresh) this.detail.guest = fresh;
+        }
         if (snap.timeframe) this.timeframe = snap.timeframe;
         // keep the pager inside range when the task list shrinks
         if (this.taskPage > this.taskPages) this.taskPage = this.taskPages;
@@ -793,10 +1228,14 @@
 
       switchServer(id) {
         if (!id || id === this.activeId) { this.pickerOpen = null; return; }
+        this.closeDetail();
+        this.bcover = null;
+        this.updateNode = null;
         this.activeId = id;
         this.pickerOpen = null;
         API.setActive(id).catch(function () {});
         this.snapshot = null;
+        if (this.view === "disks") this.loadBCover();
         this.refresh(true);
       },
 
@@ -1060,12 +1499,16 @@
       },
 
       async runDiagnose() {
+        if (this.diagnosing) return;
+        this.diagnosing = true;
         this.diag = {};
         try {
           const r = await API.diagnose(this.activeId);
           this.diag = r.result || {};
         } catch (e) {
           this.diag = { steps: [{ name: t("set.conn"), ok: false, detail: String(e.message || e) }] };
+        } finally {
+          this.diagnosing = false;
         }
       },
 
@@ -1800,7 +2243,11 @@
         if (id === "update") { this.checkUpdate(false); this.loadUpdateState(); }
       },
       notifyLogFilter() { this.$nextTick(this.measureNotifyLog); },
-      lang() { this.$nextTick(this.measureNotifyLog); },
+      lang() {
+        this.$nextTick(() => {
+          this.measureNotifyLog(); this.drawNodeChart(); this.drawRings(); this.drawDetailCharts();
+        });
+      },
       updateProgressPct(v) {
         if (v > this.updatePeakPct) this.updatePeakPct = v;
       },
@@ -1849,10 +2296,16 @@
       });
       if (this.view === "settings") {
         this.loadLog();
+        this.ensureMwinDrafts();
         if (this.setTab === "maint") this.loadMaint();
         if (this.setTab === "storage") this.loadStorage();
         if (this.setTab === "notify") this.loadNotifyLog();
       }
+      if (this.view === "fleet") this.loadFleet();
+      if (this.view === "disks") this.loadBCover();
+      window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && this.detail) this.closeDetail();
+      });
 
       if (window.matchMedia) {
         const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1862,7 +2315,9 @@
           });
         }
       }
-      window.addEventListener("resize", () => { this.drawNodeChart(); this.drawRings(); });
+      window.addEventListener("resize", () => {
+        this.drawNodeChart(); this.drawRings(); this.drawDetailCharts();
+      });
     },
   });
 

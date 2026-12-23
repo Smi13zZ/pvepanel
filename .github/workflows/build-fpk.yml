@@ -103,6 +103,7 @@ jobs:
           python3 tools/test_storage.py
           python3 tools/test_update.py
           python3 tools/test_alert_ignore.py
+          python3 tools/test_alert_recovery.py
 
       - name: Route and UI contracts
         run: |
