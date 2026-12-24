@@ -34,6 +34,7 @@
   --warn: #f59e0b;
   --idle: #a3a3a3;
   --ul: #d97706;
+  --violet: #8b5cf6;
 
   --shadow-pop: 0 8px 24px -8px rgba(0, 0, 0, .18);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -67,6 +68,7 @@
   --warn: #fbbf24;
   --idle: #737373;
   --ul: #fbbf24;
+  --violet: #a78bfa;
 
   --shadow-pop: 0 10px 30px -10px rgba(0, 0, 0, .6);
   color-scheme: dark;
@@ -650,7 +652,6 @@ input[type="number"] { -moz-appearance: textfield; }
 
 /* ---------------- charts ---------------- */
 canvas { display: block; width: 100%; height: 100%; }
-.legend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 
 /* ================================================================
  * pvepanel additions
@@ -764,10 +765,34 @@ canvas { display: block; width: 100%; height: 100%; }
    在这里会把每个按钮各自顶开、彼此拉开距离，看起来像断开了。 */
 .alert-ignored .alert-unignore { margin-left: 0; }
 
-.chart-wrap { position: relative; width: 100%; height: 220px; }
-.chart-wrap.sm { height: 150px; }
-.chart-wrap canvas { position: absolute; inset: 0; }
-.chart-legend { display: flex; align-items: center; gap: 14px; margin-top: 10px; flex-wrap: wrap; }
+/* ---- resource history: one card, same shell in the overview and the detail drawer ----
+   .hist is the whole card (title + note + range switcher, then plots).
+   .hist-plots is the compact overview: a single plot with two lines.
+   .hist-grid is the detail drawer: four plots, two columns on desktop, one below 900px. */
+.hist {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); padding: 16px;
+}
+.hist-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 2px; }
+.hist-head h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.005em; white-space: nowrap; }
+.hist-note { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.hist-note:empty { display: none; }
+.hist-head .seg { margin-left: auto; }
+.hist-plots { display: flex; flex-direction: column; }
+.hist-plots .hwrap { height: 190px; }
+.hist-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 18px; row-gap: 2px;
+}
+.hplot { min-width: 0; }
+.hplot-head {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  min-height: 20px; padding-top: 8px;
+}
+.hleg { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.hdot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
+.hwrap { position: relative; height: 150px; margin-top: 4px; }
+.hwrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 .card-head .spacer { flex: 1; }
 
@@ -1188,7 +1213,6 @@ canvas { display: block; width: 100%; height: 100%; }
   .grid.c4, .grid.c3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .collapse-btn { display: none !important; }
   .page-title { font-size: 14px; }
-  .chart-wrap { height: 190px; }
   .kv { grid-template-columns: 104px minmax(0, 1fr); }
   .stkv { grid-template-columns: 56px 120px 56px minmax(0, 1fr); }
 }
@@ -1250,8 +1274,11 @@ canvas { display: block; width: 100%; height: 100%; }
   .toolbar { gap: 6px; }
   .toolbar .input { width: 100% !important; max-width: none !important; }
   .toolbar .seg { flex: 0 0 auto; }
-  .chart-wrap { height: 170px; }
   .kv { grid-template-columns: 92px minmax(0, 1fr); gap: 6px 10px; }
+  .hist { padding: 14px; border-radius: var(--radius); }
+  .hist-head { row-gap: 2px; }
+  .hist-note { order: 3; flex-basis: 100%; }
+  .hist-plots .hwrap { height: 170px; }
 
   /* 手机端横幅：文字块独占首行，操作按钮沉到第二行 */
   .upbanner { gap: 8px; padding: 10px 12px; }
@@ -1571,16 +1598,6 @@ canvas { display: block; width: 100%; height: 100%; }
 .detail-power { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .detail-power .btn { display: inline-flex; align-items: center; gap: 5px; }
 .detail-updated { font-size: 12px; }
-.detail-seg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.detail-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.dchart {
-  position: relative; border: 1px solid var(--border-soft); border-radius: var(--radius);
-  padding: 10px 12px 8px; background: var(--card);
-}
-.dchart-head { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--dim); min-height: 18px; }
-.dchart-wrap { position: relative; height: 150px; margin-top: 4px; }
-.dchart-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.dchart-empty { font-size: 12px; color: var(--faint); text-align: center; padding-bottom: 4px; }
 .detail-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .detail-card {
   border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 12px 14px;
@@ -1659,7 +1676,7 @@ canvas { display: block; width: 100%; height: 100%; }
 @media (max-width: 900px) {
   .fleetgrid { grid-template-columns: 1fr; }
   .detail-panel { width: 100%; border-left: 0; }
-  .detail-charts { grid-template-columns: 1fr; }
+  .hist-grid { grid-template-columns: minmax(0, 1fr); }
   .detail-cols { grid-template-columns: 1fr; }
   .detail-body { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
 }

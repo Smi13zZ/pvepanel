@@ -31,138 +31,227 @@
     return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
   }
 
-  /* Pick a round axis ceiling so the gridlines land on readable numbers rather
-     than on 37.42%. */
-  function niceCeil(v) {
-    if (!(v > 0)) return 1;
-    const exp = Math.pow(10, Math.floor(Math.log10(v)));
-    const n = v / exp;
-    const steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-    for (let i = 0; i < steps.length; i++) {
-      if (n <= steps[i] + 1e-9) return steps[i] * exp;
-    }
-    return 10 * exp;
+  function chartWord(key, zh, en) {
+    try {
+      if (window.I18N && typeof window.I18N.t === "function" && window.I18N.STRINGS) {
+        const v = window.I18N.t(key);
+        if (v && v !== key) return v;
+      }
+    } catch (e) {}
+    const lang = (window.I18N && window.I18N.getLang && window.I18N.getLang()) || "zh";
+    return lang === "en" ? en : zh;
   }
 
-  function fmtAxis(v, fmt) {
-    if (fmt) return fmt(v);
-    if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k";
-    return Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+  /* ------------------------------------------------------------------ *
+   * Y axis
+   *
+   * Every gridline must print a round number. Pick the smallest step from
+   * {1, 2, 2.5, 5} x 10^k such that the peak needs 1..4 intervals:
+   *   90%     -> 0 / 25 / 50 / 75 / 100%
+   *   53%     -> 0 / 20 / 40 / 60%
+   *   100.4%  -> capped at 100 (a percentage beyond 100 is rounding noise)
+   * Throughput uses binary units (B / KiB / MiB) so the axis and the
+   * "KB/s · MB/s" readouts agree.
+   * ------------------------------------------------------------------ */
+  const NICE_STEPS = [1, 2, 2.5, 5];
+
+  function axisFor(peak, kind) {
+    const binary = kind === "rate";
+    if (!(peak > 0)) {
+      if (binary) return { top: 4 * 1024, n: 4, step: 1024, factor: 1024, unit: "K" };
+      return { top: 1, n: 4, step: 0.25, factor: 1, unit: "%" };
+    }
+    let factor = 1, unit = binary ? "" : "%";
+    if (binary) {
+      if (peak >= 1048576) { factor = 1048576; unit = "M"; }
+      else if (peak >= 1024) { factor = 1024; unit = "K"; }
+    }
+    const p = binary ? peak / factor : Math.min(100, peak);
+    const startExp = Math.floor(Math.log10(p / 4)) - 1;
+    for (let e = startExp; e <= startExp + 6; e++) {
+      const base = Math.pow(10, e);
+      for (let i = 0; i < NICE_STEPS.length; i++) {
+        const st = NICE_STEPS[i] * base;
+        const n = Math.ceil(p / st - 1e-9);
+        if (n >= 1 && n <= 4) {
+          return { top: n * st * factor, n: n, step: st * factor, factor: factor, unit: unit };
+        }
+      }
+    }
+    return { top: p * factor, n: 4, step: p * factor / 4, factor: factor, unit: unit };
+  }
+
+  function decimalsFor(step) {
+    for (let d = 0; d <= 4; d++) {
+      const s = step * Math.pow(10, d);
+      if (Math.abs(s - Math.round(s)) < 1e-6) return d;
+    }
+    return 4;
+  }
+
+  function axisLabel(v, ax) {
+    if (v === 0) return ax.unit === "%" ? "0%" : "0";
+    const dec = ax.unit === "%" ? decimalsFor(ax.step) : decimalsFor(ax.step / ax.factor);
+    const x = ax.unit === "%" ? v : v / ax.factor;
+    // trim trailing zeroes so one axis can read 0 / 0.25 / 0.5 / 0.75 / 1%
+    const s = parseFloat(x.toFixed(dec)).toString();
+    return s + ax.unit;
   }
 
   /* ------------------------------------------------------------------ *
    * Time axis
    *
-   * RRD answers in fixed buckets per timeframe - one minute for "hour",
-   * one hour for "day", one day for "week", and so on. Labelling only the
-   * first/middle/last sample left the axis unreadable at a glance, so the
-   * grid is generated from the calendar instead of from the sample count:
-   * the tick positions land on round clock boundaries whatever the data
-   * density happens to be.
+   * Ticks are real calendar boundaries (whole 10 minutes, whole hours, local
+   * midnights, first days of months), evenly spaced, and chosen so that the
+   * LAST tick sits on the end of the window: a year view always reaches its
+   * December, a week view its last day. When the plot is too narrow for the
+   * next finer step the step grows (10 -> 15 -> 30 min, 5 -> 10 -> 14 days,
+   * 2 -> 3 -> 6 months), never the other way around, so the right edge of
+   * the chart never ends up without a date.
    *
-   * The requested spacing is the one a person reading the chart expects:
-   *   hour  -> 10 minutes      day   -> 2 hours
-   *   week  -> 1 day           month -> 5 days
-   *   year  -> 2 months
+   * The Date object does the stepping, so DST changes and months of unequal
+   * length cannot drift the labels.
    * ------------------------------------------------------------------ */
-  const TF_TICK = {
-    hour: { kind: "clock", step: 600, label: "hm" },
-    day: { kind: "clock", step: 7200, label: "hm" },
-    week: { kind: "day", step: 1, label: "md" },
-    month: { kind: "day", step: 5, label: "md" },
-    year: { kind: "month", step: 2, label: "ym" },
-  };
-
-  /* Side padding inside the plot, so the first and last tick are not glued to
-     the grid edges. Scaled with the canvas but capped, so a wide desktop chart
-     does not waste half its width. */
-  const TICK_INSET = 22;
-
-  /* How many ticks fit, given the plot width and the label's own resolution.
-
-     Width alone is not enough: a 7-day window split into 10 ticks puts two
-     ticks inside the same calendar day, so the axis printed "11-01" twice in a
-     row. The labels have a resolution (a minute, a day, a month) and the tick
-     spacing must never be finer than that. */
-  const TF_UNIT = { hour: 60, day: 3600, week: 86400, month: 86400, year: 31 * 86400 };
-
-  function tickCount(gw, tf, spanSec) {
-    const per = tf === "year" ? 84 : 66;
-    let wanted = Math.max(2, Math.min(10, Math.floor(gw / per)));
-    const unit = TF_UNIT[tf] || 3600;
-    if (spanSec > 0) {
-      // One label per whole unit at most. A 7-day window can only show 7
-      // different dates, so asking for 8 ticks prints one of them twice.
-      const distinct = Math.max(2, Math.floor(spanSec / unit));
-      wanted = Math.max(2, Math.min(wanted, distinct));
-    }
-    return wanted;
-  }
+  const X_GAP = 18; // minimum clear space between two labels, px
 
   function pad2(n) { return String(n).padStart(2, "0"); }
 
-  function tickLabel(ts, kind) {
+  function tickText(ts, kind) {
     const d = new Date(ts * 1000);
     if (kind === "hm") return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
     if (kind === "md") return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
     return d.getFullYear() + "-" + pad2(d.getMonth() + 1);
   }
 
-  /* Calendar-correct tick timestamps inside [t0, t1]. Stepping by a fixed
-     number of seconds would drift across DST changes and across months of
-     unequal length; walking a Date does not. */
-  function tickTimes(tf, t0, t1) {
-    const cfg = TF_TICK[tf] || TF_TICK.hour;
+  function hourBoundaries(t0, t1, stepMin) {
     const out = [];
-    const push = function (d) {
-      const ts = Math.floor(d.getTime() / 1000);
-      if (ts >= t0 - 1 && ts <= t1 + 1) out.push(ts);
-      return ts;
-    };
-    const cur = new Date(t0 * 1000);
-    if (cfg.kind === "clock") {
-      cur.setSeconds(0, 0);
-      const stepMs = cfg.step * 1000;
-      cur.setTime(Math.ceil(cur.getTime() / stepMs) * stepMs);
-      for (let i = 0; i < 400 && cur.getTime() / 1000 <= t1; i++) {
-        push(cur);
-        cur.setTime(cur.getTime() + stepMs);
-      }
-    } else if (cfg.kind === "day") {
-      cur.setHours(0, 0, 0, 0);
-      if (cur.getTime() / 1000 < t0) cur.setDate(cur.getDate() + 1);
-      for (let i = 0; i < 400 && cur.getTime() / 1000 <= t1; i++) {
-        push(cur);
-        cur.setDate(cur.getDate() + cfg.step);
-      }
-    } else {
-      cur.setDate(1);
-      cur.setHours(0, 0, 0, 0);
-      // land on an even month so a one-year span shows Jan/Mar/... consistently
-      if (cur.getMonth() % cfg.step) cur.setMonth(cur.getMonth() + (cfg.step - (cur.getMonth() % cfg.step)));
-      if (cur.getTime() / 1000 < t0) cur.setMonth(cur.getMonth() + cfg.step);
-      for (let i = 0; i < 100 && cur.getTime() / 1000 <= t1; i++) {
-        push(cur);
-        cur.setMonth(cur.getMonth() + cfg.step);
-      }
+    const d = new Date(t0 * 1000);
+    const ms = stepMin * 60000;
+    // First boundary strictly after t0: a tick sitting exactly on the left
+    // edge would have to have its centred label nudged inward.
+    d.setTime(Math.floor(d.getTime() / ms) * ms + ms);
+    for (let i = 0; i < 800 && d.getTime() / 1000 <= t1 + 1; i++) {
+      if (d.getTime() / 1000 >= t0) out.push(Math.floor(d.getTime() / 1000));
+      d.setTime(d.getTime() + ms);
     }
     return out;
+  }
+
+  function dayHourBoundaries(t0, t1, stepHours) {
+    const out = [];
+    const d = new Date(t0 * 1000);
+    d.setMinutes(0, 0, 0);
+    d.setHours(Math.ceil(d.getHours() / stepHours) * stepHours);
+    for (let i = 0; i < 80 && d.getTime() / 1000 <= t1 + 1; i++) {
+      if (d.getTime() / 1000 >= t0) out.push(Math.floor(d.getTime() / 1000));
+      d.setHours(d.getHours() + stepHours);
+    }
+    return out;
+  }
+
+  function dayBoundaries(t0, t1) {
+    const out = [];
+    const d = new Date(t0 * 1000);
+    d.setHours(0, 0, 0, 0);
+    if (Math.floor(d.getTime() / 1000) < t0) d.setDate(d.getDate() + 1);
+    for (let i = 0; i < 500 && d.getTime() / 1000 <= t1 + 1; i++) {
+      out.push(Math.floor(d.getTime() / 1000));
+      d.setDate(d.getDate() + 1);
+    }
+    return out;
+  }
+
+  function monthBoundaries(t0, t1) {
+    const out = [];
+    const d = new Date(t0 * 1000);
+    d.setDate(1);
+    d.setHours(0, 0, 0, 0);
+    if (Math.floor(d.getTime() / 1000) < t0) d.setMonth(d.getMonth() + 1);
+    for (let i = 0; i < 240 && d.getTime() / 1000 <= t1 + 1; i++) {
+      out.push(Math.floor(d.getTime() / 1000));
+      d.setMonth(d.getMonth() + 1);
+    }
+    return out;
+  }
+
+  /* Returns [{t, x, label, w}] with x relative to the left of the plot area. */
+  function xTicks(tf, t0, t1, gw, measure) {
+    const xOf = function (t) { return ((t - t0) / Math.max(1, t1 - t0)) * gw; };
+    function arrange(list, kind) {
+      return list.map(function (t) {
+        const s = tickText(t, kind);
+        return { t: t, x: xOf(t), label: s, w: measure(s) };
+      });
+    }
+    function fits(arr) {
+      if (arr.length < 2 || arr.length > 7) return false;
+      for (let i = 1; i < arr.length; i++) {
+        const a = arr[i - 1], b = arr[i];
+        if (b.x - a.x < (a.w + b.w) / 2 + X_GAP) return false;
+      }
+      return true;
+    }
+    let fallback = null, fallbackKind = "hm";
+    function attempt(list, kind) {
+      if (!list || !list.length) return null;
+      const arr = arrange(list, kind);
+      if (!fallback) { fallback = arr; fallbackKind = kind; } // finest list wins as last resort
+      return fits(arr) ? arr : null;
+    }
+
+    if (tf === "hour") {
+      for (const m of [10, 15, 30, 60]) {
+        const got = attempt(hourBoundaries(t0, t1, m), "hm");
+        if (got) return got;
+      }
+    } else if (tf === "day") {
+      for (const h of [2, 3, 4, 6, 8, 12]) {
+        const got = attempt(dayHourBoundaries(t0, t1, h), "hm");
+        if (got) return got;
+      }
+    } else if (tf === "week" || tf === "month") {
+      const days = dayBoundaries(t0, t1);
+      const strides = tf === "week" ? [1, 2, 3, 7] : [1, 2, 3, 4, 5, 7, 10, 14];
+      for (const s of strides) {
+        const list = [];
+        // count back from the window's last day so that day is always labelled
+        for (let i = days.length - 1; i >= 0; i -= s) list.unshift(days[i]);
+        const got = attempt(list, "md");
+        if (got) return got;
+      }
+    } else {
+      const months = monthBoundaries(t0, t1);
+      for (const s of [1, 2, 3, 4, 6]) {
+        const list = [];
+        // count back from the window's last month so December stays labelled
+        for (let i = months.length - 1; i >= 0; i -= s) list.unshift(months[i]);
+        const got = attempt(list, "ym");
+        if (got) return got;
+      }
+    }
+    return fallback || [];
   }
 
   /* ------------------------------------------------------------------ *
    * RRD line chart
    *
-   * PVE hands back rrddata as [{time, ...series}]; every series has its own
-   * unit, but a node's cpu / mem / net all live on different scales, so a
-   * caller groups them into one chart per unit instead of normalising.
+   * PVE hands back rrddata as [{time, ...series}]. Buckets without a sample
+   * are null; they are gaps, not zeroes: the line breaks there and the x
+   * window stays the full RRD window (so the axis never shrinks to the span
+   * that happens to have data).
+   *
+   * series: [{key, label, color}] - color is a CSS custom property name
+   * ("--accent-bar") or a hex string; resolved on every draw so a theme
+   * switch repaints in the new palette.
    * ------------------------------------------------------------------ */
   function LineChart(canvas) {
     this.canvas = canvas;
     this.points = [];
     this.series = [];
-    this.fmt = null;
     this.tf = "hour";
+    this.kind = "pct"; // "pct" (0..100) | "rate" (bytes/s)
     this.emptyLabel = "";
+    this.noHistory = "";
   }
 
   /* The canvas element is recreated whenever the view switches (templates sit
@@ -173,14 +262,25 @@
     this.draw();
   };
 
-  LineChart.prototype.setData = function (points, series, fmt, tf, emptyLabel) {
+  LineChart.prototype.setData = function (points, series, opts) {
+    opts = opts || {};
     this.points = points || [];
     this.series = series || [];
-    this.fmt = fmt || null;
-    if (tf) this.tf = tf;
-    this.emptyLabel = emptyLabel || "";
+    if (opts.tf) this.tf = opts.tf;
+    this.kind = opts.kind === "rate" ? "rate" : "pct";
+    this.emptyLabel = opts.emptyLabel || "";
+    this.noHistory = opts.noHistory || chartWord("chart.noHistory", "无历史数据", "No history");
     this.draw();
   };
+
+  function resolveColor(c) {
+    if (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) return c;
+    return cssVar(c, "#888888");
+  }
+
+  function isFiniteValue(v) {
+    return v !== null && v !== undefined && v !== "" && isFinite(Number(v));
+  }
 
   LineChart.prototype.draw = function () {
     if (!this.canvas || !this.canvas.isConnected) return;
@@ -188,38 +288,101 @@
     const ctx = c.ctx, W = c.w, H = c.h;
     if (!W || !H) return;
 
-    const padL = 46, padR = 12, padT = 12, padB = 24;
+    const padL = 46, padR = 12, padT = 10, padB = 24;
     const gw = Math.max(1, W - padL - padR);
     const gh = Math.max(1, H - padT - padB);
 
     const border = cssVar("--border-soft", "#efefef");
     const faint = cssVar("--faint", "#a3a3a3");
     const mono = cssVar("--mono", "monospace");
+    const sans = cssVar("--sans", "sans-serif");
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
 
-    const n = this.points.length;
-    let peak = 0;
-    const self = this;
-    this.series.forEach(function (s) {
-      self.points.forEach(function (p) {
-        const v = Number(p[s.key]);
-        if (isFinite(v) && v > peak) peak = v;
-      });
+    const pts = this.points || [];
+    const series = (this.series || []).map(function (s) {
+      return { key: s.key, label: s.label, color: resolveColor(s.color) };
     });
-    const top = niceCeil(peak || 1);
 
-    // The x axis is TIME, not sample index: ticks then land on clock
-    // boundaries and a gap in the data reads as a gap instead of being
-    // silently closed up.
-    const t0 = n ? Number(this.points[0].time) : 0;
-    const t1 = n ? Number(this.points[n - 1].time) : 0;
+    /* One chart, one set of axes. Draw the empty state on the bare canvas when
+       there is not even a time range to build an axis from. */
+    function emptyState() {
+      ctx.fillStyle = faint;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "12px " + sans;
+      ctx.fillText(this.emptyLabel || "", padL + gw / 2, padT + gh / 2);
+    }
+
+    if (pts.length < 2) {
+      emptyState.call(this);
+      return;
+    }
+
+    const t0 = Number(pts[0].time);
+    const t1 = Number(pts[pts.length - 1].time);
     const span = Math.max(1, t1 - t0);
     const xOf = function (t) { return padL + ((Number(t) - t0) / span) * gw; };
 
+    let peak = 0, anyData = false, firstIdx = -1;
+    pts.forEach(function (p, i) {
+      for (let k = 0; k < series.length; k++) {
+        const v = p[series[k].key];
+        if (!isFiniteValue(v)) continue;
+        const nv = Number(v);
+        if (nv > peak) peak = nv;
+        if (!anyData) firstIdx = i;
+        anyData = true;
+      }
+    });
+
+    const ax = axisFor(peak, this.kind);
+    const top = ax.top;
+
+    /* Leading all-null span: the RRD window reaches back further than the
+       records do (PVE started collecting mid-year). Keep the slot visible and
+       say what it is, instead of painting zeros there. */
+    if (firstIdx > 0) {
+      const xEnd = xOf(pts[firstIdx].time);
+      const bw = Math.max(0, xEnd - padL);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, bw, gh);
+      ctx.clip();
+      ctx.fillStyle = dark ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.022)";
+      ctx.fillRect(padL, padT, bw, gh);
+      ctx.strokeStyle = dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.035)";
+      ctx.lineWidth = 1;
+      for (let x = padL - gh; x < xEnd + 2; x += 11) {
+        ctx.beginPath();
+        ctx.moveTo(x, padT + gh);
+        ctx.lineTo(x + gh, padT);
+        ctx.stroke();
+      }
+      ctx.restore();
+      if (bw > 84) {
+        ctx.save();
+        ctx.font = "10.5px " + sans;
+        ctx.fillStyle = faint;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(this.noHistory, padL + bw / 2, padT + gh / 2);
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.strokeStyle = border;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(xEnd) + 0.5, padT);
+      ctx.lineTo(Math.round(xEnd) + 0.5, padT + gh);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    /* y grid + labels: round numbers only */
     ctx.font = "10px " + mono;
     ctx.textBaseline = "middle";
-
-    for (let i = 0; i <= 4; i++) {
-      const y = padT + (gh * i) / 4;
+    for (let i = 0; i <= ax.n; i++) {
+      const y = padT + (gh * i) / ax.n;
       ctx.strokeStyle = border;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -228,100 +391,74 @@
       ctx.stroke();
       ctx.fillStyle = faint;
       ctx.textAlign = "right";
-      ctx.fillText(fmtAxis(top * (1 - i / 4), self.fmt), padL - 8, y);
+      ctx.fillText(axisLabel(top * (1 - i / ax.n), ax), padL - 8, y);
     }
 
-    /* Ticks are placed at evenly spaced fractions of the plot width, not at the
-       first calendar boundary inside the window.
-
-       Why: anchoring to the calendar put the first tick hard against the left
-       edge and the last one against the right edge, so the axis read as a
-       cropped photo - the leftmost label sat half outside the grid, and the
-       spacing between labels was uneven because the first and last gaps were
-       whatever the window happened to cut off. Distributing the ticks across
-       the plot makes the gaps identical and leaves equal breathing room at
-       both ends.
-
-       The timestamp behind each tick is still a real moment in the window
-       (interpolated across t0..t1), so the labels stay truthful; only their
-       positions are regularised. */
-    if (n > 1) {
-      const cfg = TF_TICK[this.tf] || TF_TICK.hour;
-      const wanted = tickCount(gw, this.tf, t1 - t0);
-      if (wanted > 1) {
-        const inner = gw - 2 * TICK_INSET;
-        const step = inner / (wanted - 1);
-        let lastRight = -1e9;
-        let lastLabel = "";
-        for (let i = 0; i < wanted; i++) {
-          const x = padL + TICK_INSET + i * step;
-          const frac = (x - padL) / gw;
-          const t = t0 + frac * (t1 - t0);
-          const label = tickLabel(t, cfg.label);
-          const tw = ctx.measureText(label).width;
-          // Labels that would touch each other are dropped; the gridlines stay,
-          // so the rhythm of the axis survives even when a label does not fit.
-          // A repeat of the previous label is dropped too - the resolution cap
-          // above makes that unlikely, but printing "11-01" twice reads as a bug
-          // even when the maths is right.
-          const showLabel = x - tw / 2 >= lastRight + 10 && label !== lastLabel;
-          if (showLabel) { lastRight = x + tw / 2; lastLabel = label; }
-          ctx.strokeStyle = border;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(Math.round(x) + 0.5, padT);
-          ctx.lineTo(Math.round(x) + 0.5, padT + gh);
-          ctx.stroke();
-          if (showLabel) {
-            ctx.fillStyle = faint;
-            // every label is centred on its own gridline - that alignment is
-            // the thing that makes an axis readable
-            ctx.textAlign = "center";
-            ctx.fillText(label, x, H - 9);
-          }
-        }
-      }
-    }
-
-    if (n < 2) {
+    /* x ticks: calendar boundaries, evenly spaced, reaching the end of the window */
+    const ticks = xTicks(this.tf, t0, t1, gw, function (s) { return ctx.measureText(s).width; });
+    ticks.forEach(function (k) {
+      const px = padL + k.x;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(px) + 0.5, padT);
+      ctx.lineTo(Math.round(px) + 0.5, padT + gh);
+      ctx.stroke();
+      // centred on its gridline; nudged inward only if it would leave the canvas
+      let lx = px;
+      if (lx - k.w / 2 < 2) lx = k.w / 2 + 2;
+      if (lx + k.w / 2 > W - 2) lx = W - 2 - k.w / 2;
       ctx.fillStyle = faint;
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.font = "12px " + cssVar("--sans", "sans-serif");
-      ctx.fillText(this.emptyLabel || "", padL + gw / 2, padT + gh / 2);
+      ctx.fillText(k.label, lx, H - 9);
+    });
+
+    if (!anyData) {
+      emptyState.call(this);
       return;
     }
 
-    this.series.forEach(function (s) {
-      const color = s.color;
-      const xy = [];
-      self.points.forEach(function (p) {
-        const v = Number(p[s.key]);
-        if (!isFinite(v)) return;
-        xy.push([xOf(p.time), padT + gh - Math.min(1, v / top) * gh]);
+    /* series lines: break the run at every null bucket */
+    const yOf = function (v) { return padT + gh - Math.min(1, Math.max(0, v / top)) * gh; };
+    series.forEach(function (s) {
+      const runs = [];
+      let cur = [];
+      pts.forEach(function (p) {
+        const v = p[s.key];
+        if (!isFiniteValue(v)) {
+          if (cur.length) { runs.push(cur); cur = []; }
+          return;
+        }
+        cur.push({ x: xOf(p.time), y: yOf(Number(v)) });
       });
-      if (xy.length < 2) return;
+      if (cur.length) runs.push(cur);
 
-      ctx.beginPath();
-      ctx.moveTo(xy[0][0], xy[0][1]);
-      for (let i = 1; i < xy.length; i++) {
-        const p0 = xy[i - 1], p1 = xy[i];
-        const cx = (p0[0] + p1[0]) / 2;
-        ctx.bezierCurveTo(cx, p0[1], cx, p1[1], p1[0], p1[1]);
-      }
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.6;
-      ctx.lineJoin = "round";
-      ctx.stroke();
+      runs.forEach(function (run) {
+        if (run.length < 2) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(run[0].x, run[0].y);
+        for (let i = 1; i < run.length; i++) {
+          const p0 = run[i - 1], p1 = run[i];
+          const cx = (p0.x + p1.x) / 2;
+          ctx.bezierCurveTo(cx, p0.y, cx, p1.y, p1.x, p1.y);
+        }
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 1.6;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.stroke();
 
-      ctx.lineTo(xy[xy.length - 1][0], padT + gh);
-      ctx.lineTo(xy[0][0], padT + gh);
-      ctx.closePath();
-      const grad = ctx.createLinearGradient(0, padT, 0, padT + gh);
-      grad.addColorStop(0, hexA(color, 0.26));
-      grad.addColorStop(1, hexA(color, 0.01));
-      ctx.fillStyle = grad;
-      ctx.fill();
+        ctx.lineTo(run[run.length - 1].x, padT + gh);
+        ctx.lineTo(run[0].x, padT + gh);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + gh);
+        grad.addColorStop(0, hexA(s.color, 0.22));
+        grad.addColorStop(1, hexA(s.color, 0.01));
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+      });
     });
   };
 
@@ -370,6 +507,6 @@
 
   window.CHART = {
     LineChart: LineChart, drawRing: drawRing, cssVar: cssVar, hexA: hexA,
-    tickTimes: tickTimes, tickLabel: tickLabel, TF_TICK: TF_TICK,
+    axisFor: axisFor, axisLabel: axisLabel, tickText: tickText, xTicks: xTicks,
   };
 })();

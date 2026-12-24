@@ -51,6 +51,15 @@
     return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
   }
 
+  /* Calendar day only (chart "data since" captions). Local time, no clock. */
+  function fmtDay(unix) {
+    const v = Number(unix) || 0;
+    if (v <= 0) return "—";
+    const d = new Date(v * 1000);
+    const p = (x) => String(x).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
   /* "3 分钟前" - task rows care about recency, not the absolute clock. */
   function fmtAgo(unix) {
     const v = Number(unix) || 0;
@@ -133,7 +142,7 @@
 
   window.FMT = {
     fmtBytes: fmtBytes, fmtPercent: fmtPercent, pct: pct,
-    fmtDuration: fmtDuration, fmtDate: fmtDate, fmtTime: fmtTime, fmtAgo: fmtAgo,
+    fmtDuration: fmtDuration, fmtDate: fmtDate, fmtTime: fmtTime, fmtDay: fmtDay, fmtAgo: fmtAgo,
     taskState: taskState, taskLabel: taskLabel,
     healthTone: healthTone, tempTone: tempTone, contentChips: contentChips,
   };

@@ -77,67 +77,14 @@
   const NOTIFY_LOG_ROWS = 5;
   const NOTIFY_LOG_GAP = 8;
 
-  /* Guest detail charts. The existing LineChart expects percentage-like values
-     normalized to 1 for axis scaling; throughput comes in bytes per second, so
-     it gets its own scale formatter and normalizes each point to a 0..1 share
-     of the window peak before handing data to the shared chart. */
+  /* Time ranges shared by the overview card and the guest detail drawer. Both
+     draw through the same LineChart with raw RRD values (percent for cpu/mem,
+     bytes per second for disk/network) — no rescaling, no trimming of nulls. */
   const DETAIL_RANGES = [
     { v: "hour", label: "common.hour" }, { v: "day", label: "common.day" },
     { v: "week", label: "common.week" }, { v: "month", label: "common.month" },
     { v: "year", label: "common.year" },
   ];
-
-  function fmtBps(v) {
-    const n = Number(v) || 0;
-    if (n >= 1048576) return (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + " MB/s";
-    if (n >= 1024) return (n / 1024).toFixed(n >= 10240 ? 0 : 1) + " KB/s";
-    return Math.round(n) + " B/s";
-  }
-
-  function fmtRateAxis(v) {
-    if (v >= 1048576) return (v / 1048576).toFixed(v >= 10485760 ? 0 : 1) + "M";
-    if (v >= 1024) return (v / 1024).toFixed(v >= 10240 ? 0 : 1) + "K";
-    return String(Math.round(v));
-  }
-
-  function paintDetailChart(chart, pts, def, tf) {
-    // LineChart scales the axis to the peak value, then draws v/top. Percent
-    // series are already 0..100, so divide by 100 and keep the axis formatter.
-    // Throughput is in bytes/s: normalise to the window peak and format the
-    // axis back. Series that share a unit share one peak, so two lines on one
-    // chart stay comparable.
-    let peak = 0;
-    if (!def.bytes) {
-      peak = 100;
-    } else {
-      pts.forEach(function (p) {
-        def.series.forEach(function (s) {
-          const v = Number(p[s.key]);
-          if (isFinite(v) && v > peak) peak = v;
-        });
-      });
-      peak = peak || 1;
-    }
-    let hasData = false;
-    const scaled = pts.map(function (p) {
-      const row = { time: p.time };
-      def.series.forEach(function (s) {
-        const v = Number(p[s.key]);
-        if (p[s.key] === null || p[s.key] === undefined || !isFinite(v)) return;
-        row[s.key] = def.bytes ? v / peak : v / 100;
-        hasData = true;
-      });
-      return row;
-    });
-    const series = def.series.map(function (s) {
-      return { key: s.key, label: s.label, color: s.color };
-    });
-    const fmt = def.bytes
-      ? function (v) { return fmtRateAxis(v * peak); }
-      : function (v) { return (v * 100).toFixed(v < 0.1 ? 2 : 1) + "%"; };
-    chart.setData(scaled, series, fmt, tf,
-                  hasData ? "" : t("detail.noData"));
-  }
 
   const app = createApp({
     data() {
@@ -519,10 +466,33 @@
         ];
       },
       tfSpanText() { return t("dash.chartSpan." + this.timeframe); },
+      /* Span caption under the chart title. When the RRD window starts
+         before the first recorded bucket (PVE only began collecting later),
+         name the day the data starts instead of pretending it is all zeros. */
+      tfNoteText() {
+        void this.lang;
+        const span = this.tfSpanText;
+        const pts = (this.snapshot && this.snapshot.rrd) || [];
+        const s = this.nodeSeries;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          for (let k = 0; k < s.length; k++) {
+            const v = p[s[k].key];
+            if (v !== null && v !== undefined && v !== "" && isFinite(Number(v))) {
+              return i > 0
+                ? span + " · " + t("chart.since", { d: window.FMT.fmtDay(Number(p.time)) })
+                : span;
+            }
+          }
+        }
+        return span;
+      },
       nodeSeries() {
         return [
-          { key: "cpu", label: t("dash.cpu"), color: CHART.cssVar("--accent-bar", "#2563eb") },
-          { key: "memused", label: t("dash.mem"), color: CHART.cssVar("--ul", "#d97706") },
+          // css custom-property names: LineChart resolves them on every draw,
+          // so a theme switch repaints both lines in the new palette.
+          { key: "cpu", label: t("dash.cpu"), color: "--accent-bar" },
+          { key: "memused", label: t("dash.mem"), color: "--ul" },
         ];
       },
       channels() { return (this.notify && this.notify.channels) || []; },
@@ -580,22 +550,46 @@
       detailRanges() {
         return DETAIL_RANGES.map(function (r) { return { v: r.v, label: t(r.label) }; });
       },
+      /* One caption for the detail card: the requested span, plus the day
+         data really starts if the leading buckets are empty. */
+      detailNoteText() {
+        void this.lang;
+        const d = this.detail;
+        if (!d || !d.data) return "";
+        const span = t("dash.chartSpan." + (d.tf || "hour"));
+        const rows = Array.isArray(d.data.rrd) ? d.data.rrd : [];
+        const keys = [];
+        (this.detailCharts || []).forEach(function (def) {
+          def.series.forEach(function (s) { keys.push(s.key); });
+        });
+        for (let i = 0; i < rows.length; i++) {
+          for (let k = 0; k < keys.length; k++) {
+            const v = rows[i][keys[k]];
+            if (v !== null && v !== undefined && v !== "" && isFinite(Number(v))) {
+              return i > 0
+                ? span + " · " + t("chart.since", { d: window.FMT.fmtDay(Number(rows[i].time)) })
+                : span;
+            }
+          }
+        }
+        return span;
+      },
       detailCharts() {
         // Colours read at render time so a theme switch repaints correctly.
         const lang = this.lang; // register dependency so a language switch repaints labels
-        const blue = (window.CHART && CHART.cssVar("--accent-bar", "#2563eb")) || "#2563eb";
-        const amber = (window.CHART && CHART.cssVar("--ul", "#d97706")) || "#d97706";
-        const green = "#16a34a";
-        const violet = "#8b5cf6";
+        const blue = "--accent-bar";
+        const amber = "--ul";
+        const green = "--ok";
+        const violet = "--violet";
         return [
-          { ref: "dChartCpu", bytes: false,
+          { ref: "dChartCpu", key: "cpu", bytes: false,
             series: [{ key: "cpu", label: t("detail.cpu"), color: blue }] },
-          { ref: "dChartMem", bytes: false,
+          { ref: "dChartMem", key: "mem", bytes: false,
             series: [{ key: "mem_pct", label: t("detail.mem"), color: amber }] },
-          { ref: "dChartDisk", bytes: true,
+          { ref: "dChartDisk", key: "disk", bytes: true,
             series: [{ key: "diskread", label: t("detail.diskread"), color: green },
                      { key: "diskwrite", label: t("detail.diskwrite"), color: amber }] },
-          { ref: "dChartNet", bytes: true,
+          { ref: "dChartNet", key: "net", bytes: true,
             series: [{ key: "netin", label: t("detail.netin"), color: violet },
                      { key: "netout", label: t("detail.netout"), color: green }] },
         ];
@@ -605,6 +599,8 @@
     methods: {
       ic(name) { return ICONS[name] || ""; },
       t(key, vars) { return t(key, vars); },
+      /* Series colours are CSS custom-property names or hex literals. */
+      dotBg(c) { return /^#/.test(String(c)) ? c : "var(" + c + ")"; },
       ratio(a, b) { return window.FMT.pct((Number(a) || 0) / (Number(b) || 1)); },
       toneFor(a, b) {
         const r = (Number(a) || 0) / (Number(b) || 1);
@@ -793,21 +789,22 @@
         await this.loadDetail(false);
       },
 
+      /* Raw RRD rows for the detail drawer. Every row is kept: null buckets
+         are gaps (LineChart breaks the line there) and the x window must stay
+         the full requested range even when the leading part is empty.
+         Disk/network arrive already in bytes per second — they are drawn as
+         delivered, never differenced a second time. */
       detailRrd(keys) {
         const d = this.detail;
         if (!d || !d.data || !Array.isArray(d.data.rrd)) return [];
         const list = Array.isArray(keys) ? keys : [keys];
-        return d.data.rrd.filter(function (p) {
-          return list.some(function (k) {
-            const v = p[k];
-            return v !== null && v !== undefined && isFinite(Number(v));
+        return d.data.rrd.map(function (p) {
+          const row = { time: p.time };
+          list.forEach(function (k) {
+            if (p[k] !== null && p[k] !== undefined && isFinite(Number(p[k]))) row[k] = Number(p[k]);
           });
+          return row;
         });
-      },
-
-      detailHasData(def) {
-        const keys = def.series.map(function (s) { return s.key; });
-        return this.detailRrd(keys).length > 0;
       },
 
       drawDetailCharts() {
@@ -815,8 +812,8 @@
         if (!d || !d.data) return;
         this.$nextTick(() => {
           const self = this;
-          const defs = this.detailCharts;
-          defs.forEach(function (def) {
+          d.data.rrd = Array.isArray(d.data.rrd) ? d.data.rrd : [];
+          (this.detailCharts || []).forEach(function (def) {
             const el = self.$refs[def.ref];
             const canvas = Array.isArray(el) ? el[0] : el;
             if (!canvas || !canvas.isConnected) return;
@@ -827,38 +824,13 @@
               self._detailCharts[def.ref] = chart;
             }
             const keys = def.series.map(function (s) { return s.key; });
-            paintDetailChart(chart, self.priceKeyPoints(self.detailRrd(keys)), def, d.tf);
+            chart.setData(self.detailRrd(keys), def.series, {
+              tf: d.tf, kind: def.bytes ? "rate" : "pct",
+              emptyLabel: t("detail.noChartSub"),
+              noHistory: t("chart.noHistory"),
+            });
           });
         });
-      },
-
-      // RRD gives cumulative byte counters for disk/network. The curve a person
-      // reads is throughput: the delta between samples divided by elapsed time.
-      // Counters reset when the guest restarts; a negative delta becomes 0
-      // rather than a downward spike.
-      priceKeyPoints(pts) {
-        const out = [];
-        for (let i = 0; i < pts.length; i++) {
-          const cur = pts[i];
-          const prev = out.length ? pts[i - 1] : null;
-          const row = { time: cur.time };
-          ["cpu", "mem_pct"].forEach(function (k) {
-            if (cur[k] !== null && cur[k] !== undefined) row[k] = cur[k];
-          });
-          ["diskread", "diskwrite", "netin", "netout"].forEach(function (k) {
-            let v = cur[k];
-            if (v === null || v === undefined) return;
-            if (prev && prev[k] !== null && prev[k] !== undefined) {
-              const dt = Number(cur.time) - Number(prev.time);
-              const dv = Number(v) - Number(prev[k]);
-              row[k] = dt > 0 && dv >= 0 ? dv / dt : 0;
-            } else {
-              row[k] = 0;
-            }
-          });
-          out.push(row);
-        }
-        return out;
       },
 
       detailCf(key) {
@@ -2216,9 +2188,11 @@
         if (!this._chart) this._chart = new CHART.LineChart(el);
         this._chart.attach(el);
         const pts = (this.snapshot && this.snapshot.rrd) || [];
-        this._chart.setData(pts, this.nodeSeries, function (v) {
-          return (Number(v) || 0).toFixed(1) + "%";
-        }, this.timeframe, t("common.chartEmpty"));
+        this._chart.setData(pts, this.nodeSeries, {
+          tf: this.timeframe, kind: "pct",
+          emptyLabel: t("common.chartEmpty"),
+          noHistory: t("chart.noHistory"),
+        });
       },
 
       drawRings() {
